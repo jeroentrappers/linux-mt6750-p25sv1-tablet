@@ -1,0 +1,148 @@
+From 14445b5dbba422b7cc6014160ee7f9373c2d529d Mon Sep 17 00:00:00 2001
+From: Jeroen Trappers <jeroen.trappers@gmail.com>
+Date: Wed, 16 Dec 2026 23:11:11 +0100
+Subject: [PATCH] mt6755: connectivity LDOs for the MT6351 PMIC as well as the
+ MT6353
+
+Pick the VCN18/VCN28/VCN33 register table from mt6755_pmic_id(). MT6351 addresses from its register header, checked on a running stock P25sv1 (VCN18 0x0A52 = 0xda62, VCN33 Wi-Fi 0x0A9A = 0x180a with Wi-Fi on). On the MT6351 the MT6353 addresses are other LDOs (0x0A4C is VIO18).
+---
+ conn_soc/mt6755/mtk_wcn_consys_hw.c | 68 +++++++++++++++++++++--------
+ 1 file changed, 50 insertions(+), 18 deletions(-)
+
+diff --git a/conn_soc/mt6755/mtk_wcn_consys_hw.c b/conn_soc/mt6755/mtk_wcn_consys_hw.c
+index 10edae9..370e65a 100644
+--- a/conn_soc/mt6755/mtk_wcn_consys_hw.c
++++ b/conn_soc/mt6755/mtk_wcn_consys_hw.c
+@@ -51,13 +51,33 @@
+ extern int mt6755_pmic_rmw(u16 adr, u16 mask, int shift, u16 val);
+ extern int mt6755_pmic_read(u16 adr, u16 *val);
+ 
+-/* MT6353 LDO fields (mt6353_hw.h) */
+-#define MT6353_VCN18_CON0	0x0A4C	/* b1 EN, b3 EN_CTRL (0 = SW), b15 QI_EN */
+-#define MT6353_VCN28_CON0	0x0A48	/* b1 EN, b3 EN_CTRL */
+-#define MT6353_VCN33_CON0_BT	0x0A0E	/* b1 EN_BT, b3 EN_CTRL_BT (1 = HW) */
+-#define MT6353_VCN33_CON1_WIFI	0x0A10	/* b1 EN_WIFI, b3 EN_CTRL_WIFI */
+-#define MT6353_VCN28_VOSEL	0x0A9C	/* [9:8]: 3 = 2.8 V */
+-#define MT6353_VCN33_VOSEL	0x0AAE	/* [10:8]: 0 = 3.3 V */
++extern int mt6755_pmic_id(void);
++
++/*
++ * Connectivity LDO fields. Same bits on both PMICs (b1 EN, b3 ON_CTRL: 0 = SW, 1 = HW), other
++ * addresses and voltage codes. MT6353: mt6353_hw.h. MT6351: upmu_hw.h, checked on a running
++ * stock P25sv1 (VCN18 0x0A52 = 0xda62, VCN33_WIFI 0x0A9A = 0x180a with Wi-Fi on). The MT6353
++ * addresses are other LDOs on the MT6351 (0x0A4C is VIO18): never mix the two tables.
++ */
++struct consys_ldo_regs {
++	u16 vcn18_con0, vcn28_con0, vcn33_bt, vcn33_wifi;
++	u16 vcn28_vosel; u16 vcn28_mask; u8 vcn28_shift; u16 vcn28_2v8;
++	u16 vcn33_vosel; u16 vcn33_mask; u8 vcn33_shift; u16 vcn33_3v3;
++};
++
++static const struct consys_ldo_regs mt6353_ldo = {
++	.vcn18_con0 = 0x0A4C, .vcn28_con0 = 0x0A48, .vcn33_bt = 0x0A0E, .vcn33_wifi = 0x0A10,
++	.vcn28_vosel = 0x0A9C, .vcn28_mask = 0x3, .vcn28_shift = 8, .vcn28_2v8 = 3,
++	.vcn33_vosel = 0x0AAE, .vcn33_mask = 0x7, .vcn33_shift = 8, .vcn33_3v3 = 0,
++};
++
++static const struct consys_ldo_regs mt6351_ldo = {
++	.vcn18_con0 = 0x0A52, .vcn28_con0 = 0x0A0C, .vcn33_bt = 0x0A98, .vcn33_wifi = 0x0A9A,
++	.vcn28_vosel = 0x0ACC, .vcn28_mask = 0x3, .vcn28_shift = 8, .vcn28_2v8 = 0,
++	.vcn33_vosel = 0x0ADA, .vcn33_mask = 0x3, .vcn33_shift = 9, .vcn33_3v3 = 0,
++};
++
++static const struct consys_ldo_regs *ldo;
+ 
+ /*******************************************************************************
+ *                              C O N S T A N T S
+@@ -121,6 +141,18 @@ static INT32 mtk_wmt_probe(struct platform_device *pdev)
+ 	 * (SPM CONN_PWR_CON, TOPRGU, MT6353 via mt6755_pmic_*); CONN pins are
+ 	 * dedicated balls. Nothing to look up here.
+ 	 */
++	switch (mt6755_pmic_id()) {
++	case 6353:
++		ldo = &mt6353_ldo;
++		break;
++	case 6351:
++		ldo = &mt6351_ldo;
++		break;
++	default:
++		pr_err("consys: PMIC not identified (mt6755-pmic not up), no LDO control\n");
++		return -EPROBE_DEFER;
++	}
++	pr_info("consys: MT%d connectivity LDOs\n", mt6755_pmic_id());
+ 	my_pdev = pdev;
+ 	consys_pinctrl = NULL;
+ 	return 0;
+@@ -207,10 +239,10 @@ module_param(vcn28_settle_us, uint, 0644);
+ 
+ static void vcn28_set(int on)
+ {
+-	mt6755_pmic_rmw(MT6353_VCN28_CON0, 1, 3, 0);		/* SW mode */
++	mt6755_pmic_rmw(ldo->vcn28_con0, 1, 3, 0);		/* SW mode */
+ 	if (on)
+-		mt6755_pmic_rmw(MT6353_VCN28_VOSEL, 0x3, 8, 3);	/* 2.8 V */
+-	mt6755_pmic_rmw(MT6353_VCN28_CON0, 1, 1, on ? 1 : 0);
++		mt6755_pmic_rmw(ldo->vcn28_vosel, ldo->vcn28_mask, ldo->vcn28_shift, ldo->vcn28_2v8);
++	mt6755_pmic_rmw(ldo->vcn28_con0, 1, 1, on ? 1 : 0);
+ 	if (on)
+ 		usleep_range(vcn28_settle_us, vcn28_settle_us + 100);	/* stock: regulator ramp delay */
+ }
+@@ -225,12 +257,12 @@ INT32 mtk_wcn_consys_hw_reg_ctrl(UINT32 on, UINT32 co_clock_type)
+ 	WMT_PLAT_INFO_FUNC("CONSYS-HW-REG-CTRL(%d), co_clock %d\n", on, co_clock_type);
+ 	if (on) {
+ 		/* 1. VCN18 (MT6625L digital IO) on, SW mode */
+-		mt6755_pmic_rmw(MT6353_VCN18_CON0, 1, 3, 0);
+-		mt6755_pmic_rmw(MT6353_VCN18_CON0, 1, 1, 1);
++		mt6755_pmic_rmw(ldo->vcn18_con0, 1, 3, 0);
++		mt6755_pmic_rmw(ldo->vcn18_con0, 1, 1, 1);
+ 		udelay(150);
+ 		/* 2. VCN28: also needed in co-clock mode (efuse); XO buffer is PMIC-wrapper driven */
+ 		vcn28_set(1);
+-		mt6755_pmic_read(MT6353_VCN18_CON0, &v18);
++		mt6755_pmic_read(ldo->vcn18_con0, &v18);
+ 		WMT_PLAT_INFO_FUNC("VCN18 con0 0x%04x\n", v18);
+ 		/* 3. assert CONNSYS CPU reset (TOPRGU 0x18 bit 12, key 0x88) */
+ 		consys_cpu_reset(1);
+@@ -254,7 +286,7 @@ INT32 mtk_wcn_consys_hw_reg_ctrl(UINT32 on, UINT32 co_clock_type)
+ 	} else {
+ 		mtk_wcn_consys_power_off();
+ 		vcn28_set(0);
+-		mt6755_pmic_rmw(MT6353_VCN18_CON0, 1, 1, 0);
++		mt6755_pmic_rmw(ldo->vcn18_con0, 1, 1, 0);
+ 	}
+ 	WMT_PLAT_DBG_FUNC("CONSYS-HW-REG-CTRL(0x%08x),finish\n", on);
+ 	return 0;
+@@ -329,11 +361,11 @@ INT32 mtk_wcn_consys_hw_rst(UINT32 co_clock_type)
+ 	return iRet;
+ }
+ 
+-/* MT6353 VCN33: enable in SW, then hand over to CONSYS (HW mode), as stock mt6755.c */
++/* VCN33: enable in SW, then hand over to CONSYS (HW mode), as stock mt6755.c */
+ static void vcn33_ctrl(u16 reg, UINT32 enable)
+ {
+ 	if (enable) {
+-		mt6755_pmic_rmw(MT6353_VCN33_VOSEL, 0x7, 8, 0);	/* 3.3 V */
++		mt6755_pmic_rmw(ldo->vcn33_vosel, ldo->vcn33_mask, ldo->vcn33_shift, ldo->vcn33_3v3);
+ 		mt6755_pmic_rmw(reg, 1, 1, 1);
+ 		mt6755_pmic_rmw(reg, 1, 3, 1);
+ 	} else {
+@@ -344,14 +376,14 @@ static void vcn33_ctrl(u16 reg, UINT32 enable)
+ 
+ INT32 mtk_wcn_consys_hw_bt_paldo_ctrl(UINT32 enable)
+ {
+-	vcn33_ctrl(MT6353_VCN33_CON0_BT, enable);
++	vcn33_ctrl(ldo->vcn33_bt, enable);
+ 	WMT_PLAT_INFO_FUNC("WMT do BT PMIC %s\n", enable ? "on" : "off");
+ 	return 0;
+ }
+ 
+ INT32 mtk_wcn_consys_hw_wifi_paldo_ctrl(UINT32 enable)
+ {
+-	vcn33_ctrl(MT6353_VCN33_CON1_WIFI, enable);
++	vcn33_ctrl(ldo->vcn33_wifi, enable);
+ 	WMT_PLAT_INFO_FUNC("WMT do WIFI PMIC %s\n", enable ? "on" : "off");
+ 	return 0;
+ }
+-- 
+2.47.3
+

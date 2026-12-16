@@ -32,7 +32,7 @@ scripts/readback.sh $TAG-before --clear >> $S 2>&1
 scripts/catch-boot.sh $TAG > $L/$TAG-catch.out 2>&1 &
 CATCH=$!
 sleep 1
-scripts/test-recovery.sh "$IMG" >> $S 2>&1 || { say "flash failed"; kill $CATCH; exit 1; }
+scripts/test-recovery.sh "$IMG" >> $S 2>&1 || { say "flash failed"; kill $CATCH; pkill -f "mtk-session.py" || true; exit 1; }
 say "rebooted into the test image"
 
 # Watch: our kernel's gadget (0525:a4a2 g_ether / 1d6b:0104) means it booted; the catcher
@@ -65,7 +65,10 @@ if [ $OUTCOME = debian ]; then
   say "hardware report: $L/$TAG-hwreport.txt"
   sed 's/^/  /' $L/$TAG-debian.txt | tee -a $S
   say "journal $(wc -l < $L/$TAG-journal.txt) lines; dmesg $(wc -l < $L/$TAG-dmesg-live.txt) lines"
-  [ -n "${KEEP:-}" ] && { say "KEEP set: leaving Debian running"; kill $CATCH; exit 0; }
+  # KEEP: Debian stays up for manual work. The catcher stays armed: any later reset or power-off
+  # (with USB power the board restarts into charger mode, unreachable from the host) passes the
+  # preloader first, where the catcher sends it to fastboot and back to Android.
+  [ -n "${KEEP:-}" ] && { say "KEEP set: leaving Debian running, catcher $CATCH stays armed"; disown $CATCH 2>/dev/null; exit 0; }
   $SSH 'systemctl reboot' 2>/dev/null; say "asked Debian to reboot"
   wait $CATCH 2>/dev/null
 elif [ $OUTCOME = booted ]; then

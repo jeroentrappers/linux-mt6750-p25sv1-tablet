@@ -1,0 +1,47 @@
+From 32fc9f0bfcf248296dc7d1797e7c17499ede4411 Mon Sep 17 00:00:00 2001
+From: Jeroen Trappers <jeroen.trappers@gmail.com>
+Date: Wed, 16 Dec 2026 23:11:11 +0100
+Subject: [PATCH 106/107] soc: mediatek: mt6755-pmic: export the PMIC identity
+
+mt6755_pmic_id() returns 6353 or 6351, so out-of-tree users (CONSYS LDO control) can pick the right register set: the MT6353 LDO addresses are other rails on the MT6351.
+---
+ drivers/soc/mediatek/mt6755-pmic.c | 9 ++++++++-
+ 1 file changed, 8 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/soc/mediatek/mt6755-pmic.c b/drivers/soc/mediatek/mt6755-pmic.c
+index 8d8d0ddd8..e44d8176a 100644
+--- a/drivers/soc/mediatek/mt6755-pmic.c
++++ b/drivers/soc/mediatek/mt6755-pmic.c
+@@ -67,6 +67,7 @@
+ #define WACS_FSM_WFVLDCLR	6
+ 
+ static void __iomem *pwrap;
++static bool pmic_is_mt6353;
+ static DEFINE_MUTEX(pmic_lock);
+ 
+ static int pwrap_wait(u32 want, u32 *rdata)
+@@ -150,6 +151,13 @@ int mt6755_pmic_rmw(u16 adr, u16 mask, int shift, u16 val)
+ }
+ EXPORT_SYMBOL_GPL(mt6755_pmic_rmw);
+ 
++/* PMIC behind the wrapper: 6353 (MT6353, k50v1) or 6351 (MT6351, P25sv1); 0 before init */
++int mt6755_pmic_id(void)
++{
++	return !pwrap ? 0 : pmic_is_mt6353 ? 6353 : 6351;
++}
++EXPORT_SYMBOL_GPL(mt6755_pmic_id);
++
+ /* ---------------- MT6353 charger ---------------- */
+ #define CHR_CON0	0x0F8C	/* b0 VCDT_HV_EN, b3 CSDAC_EN, b4 CHR_EN, b5 RGS_CHRDET */
+ #define CHR_CON2	0x0F90	/* b1 VBAT_CV_EN, b3 CS_EN */
+@@ -937,7 +945,6 @@ static void auxadc_hw_init(void)
+  * reboot/power-off paths are common; everything else in this file uses MT6353 register addresses,
+  * which control different functions on the MT6351 (P25sv1 tablet), and runs on the k50v1 only.
+  */
+-static bool pmic_is_mt6353;
+ 
+ #define MT6351_SWCID		0x0202
+ #define MT6351_SWCID_VAL	0x5120
+-- 
+2.47.3
+

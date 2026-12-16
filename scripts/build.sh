@@ -119,6 +119,13 @@ tail -5 $OUT/build.log
 # modules (cfg80211, bt, ...) staged for the Debian rootfs: $OUT/modules/lib/modules/<ver>
 $M modules > $OUT/modules.log 2>&1 || { tail -30 $OUT/modules.log; echo "MODULES BUILD FAILED"; exit 1; }
 rm -rf $OUT/modules && $M INSTALL_MOD_PATH=$OUT/modules INSTALL_MOD_STRIP=1 modules_install > /dev/null 2>&1 || { echo "modules_install failed"; exit 1; }
+# out-of-tree CONSYS modules (Wi-Fi/BT/GPS/FM, mt6750-connsys on its local p25sv1 branch) -> extra/
+if [ -d mt6750-connsys ]; then
+  make -C mt6750-connsys KDIR=$OUT ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- -j$(nproc) > $OUT/connsys.log 2>&1 \
+    || { tail -20 $OUT/connsys.log; echo "CONSYS BUILD FAILED"; exit 1; }
+  $M M=$PWD/mt6750-connsys INSTALL_MOD_PATH=$OUT/modules INSTALL_MOD_STRIP=1 INSTALL_MOD_DIR=extra modules_install > /dev/null 2>&1 \
+    || { echo "CONSYS modules_install failed"; exit 1; }
+fi
 echo "modules staged: $(ls $OUT/modules/lib/modules)"
 D=$OUT/arch/arm64/boot
 cat $D/Image.gz $D/dts/mediatek/mt6750-p25sv1-tablet.dtb > $OUT/Image.gz-dtb

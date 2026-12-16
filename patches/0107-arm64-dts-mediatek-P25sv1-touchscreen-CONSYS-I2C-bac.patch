@@ -1,0 +1,328 @@
+From 07d951bda33cafaa3df2e1fbea894993a864bb35 Mon Sep 17 00:00:00 2001
+From: Jeroen Trappers <jeroen.trappers@gmail.com>
+Date: Wed, 16 Dec 2026 23:11:11 +0100
+Subject: [PATCH 107/107] arm64: dts: mediatek: P25sv1: touchscreen, CONSYS,
+ I2C, backlight, microSD
+
+---
+ .../mediatek/mt6750-p25sv1-overlay-sink.dtsi  |   1 -
+ .../dts/mediatek/mt6750-p25sv1-tablet.dts     | 254 ++++++++++++++++--
+ 2 files changed, 238 insertions(+), 17 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/mediatek/mt6750-p25sv1-overlay-sink.dtsi b/arch/arm64/boot/dts/mediatek/mt6750-p25sv1-overlay-sink.dtsi
+index fb34ec056..a3ea4b7ec 100644
+--- a/arch/arm64/boot/dts/mediatek/mt6750-p25sv1-overlay-sink.dtsi
++++ b/arch/arm64/boot/dts/mediatek/mt6750-p25sv1-overlay-sink.dtsi
+@@ -33,7 +33,6 @@
+ 		irq_nfc: irq-nfc { status = "disabled"; };
+ 		kd_camera_hw1: kd-camera-hw1 { status = "disabled"; };
+ 		keypad: keypad { status = "disabled"; };
+-		mmc1: mmc1 { status = "disabled"; };
+ 		mrdump_ext_rst: mrdump-ext-rst { status = "disabled"; };
+ 		msdc1_ins: msdc1-ins { status = "disabled"; };
+ 		mse: mse { status = "disabled"; };
+diff --git a/arch/arm64/boot/dts/mediatek/mt6750-p25sv1-tablet.dts b/arch/arm64/boot/dts/mediatek/mt6750-p25sv1-tablet.dts
+index 603fa4c4c..c82e0f7f6 100644
+--- a/arch/arm64/boot/dts/mediatek/mt6750-p25sv1-tablet.dts
++++ b/arch/arm64/boot/dts/mediatek/mt6750-p25sv1-tablet.dts
+@@ -35,6 +35,12 @@ psci {
+ 	aliases {
+ 		serial0 = &uart0;
+ 		mmc0 = &mmc0;
++		mmc1 = &mmc1;
++		i2c0 = &i2c_0;
++		i2c1 = &i2c_1;
++		i2c2 = &i2c_2;
++		i2c3 = &i2c_3;
++		i2c4 = &i2c_4;
+ 	};
+ 
+ 	chosen: chosen {
+@@ -70,28 +76,22 @@ memory: memory@40000000 {
+ 	 * Only the static regions the stock DTB has: lk appends its own mblock
+ 	 * reservations and hangs if we pre-declare overlapping ones.
+ 	 */
++	/*
++	 * lk adds its own mblock nodes here (ram_console 0x44400000, pstore 0x44410000,
++	 * minirdump 0x444f0000, atf, framebuffer, log_store, ccci...) and halts in
++	 * reserved_memory_conflict_check() ("fatal error keep while (1)", then a watchdog
++	 * power-off) if any node here overlaps one of them. Only regions lk does not add.
++	 */
+ 	reserved-memory {
+ 		#address-cells = <2>;
+ 		#size-cells = <2>;
+ 		ranges;
+ 
+-		ram_console@44400000 {
+-			reg = <0x0 0x44400000 0x0 0x10000>;
+-			no-map;
+-		};
+ 
+ 		/*
+ 		 * Stock 3.18 ramoops parameters, so after a reboot into stock Android
+ 		 * our log shows up as /sys/fs/pstore/console-ramoops.
+ 		 */
+-		ramoops@44410000 {
+-			compatible = "ramoops";
+-			reg = <0x0 0x44410000 0x0 0xe0000>;
+-			record-size = <0x1000>;
+-			console-size = <0x40000>;
+-			ftrace-size = <0x1000>;
+-			pmsg-size = <0x10000>;
+-		};
+ 
+ 		/*
+ 		 * Bring-up RAM console: CONFIG_SERIAL_EARLYCON_RAM_FORCE writes the kernel-entry
+@@ -103,16 +103,21 @@ bringup-ramcon@b00c0000 {
+ 			no-map;
+ 		};
+ 
+-		minirdump@444f0000 {
+-			reg = <0x0 0x444f0000 0x0 0x10000>;
+-			no-map;
+-		};
+ 
+ 		preloader@44800000 {
+ 			reg = <0x0 0x44800000 0x0 0x100000>;
+ 			no-map;
+ 		};
+ 
++		/* CONSYS (WiFi/BT/GPS) shared memory, dynamically placed as in stock */
++		consys_mem: consys-reserve-memory {
++			compatible = "mediatek,consys-reserve-memory";
++			no-map;
++			size = <0 0x100000>;
++			alignment = <0 0x200000>;
++			alloc-ranges = <0 0x40000000 0 0x60000000>;
++		};
++
+ 		lk@46000000 {
+ 			reg = <0x0 0x46000000 0x0 0x400000>;
+ 			no-map;
+@@ -271,6 +276,223 @@ soc_thermal: thermal@1100b000 {
+ 		#thermal-sensor-cells = <1>;
+ 	};
+ 
++	/*
++	 * Board peripherals, from the stock driver bindings (Android /sys/bus/i2c: only these are
++	 * bound; the stock DT lists many alternative parts the ODM could have fitted).
++	 */
++	gpio: pinctrl@10005000 {   /* not "pio": that label belongs to the lk overlay sink */
++		compatible = "mediatek,mt6755-pinctrl";
++		reg = <0 0x10005000 0 0x1000>, <0 0x1000b000 0 0x1000>;
++		reg-names = "iocfg0", "eint";
++		gpio-controller;
++		#gpio-cells = <2>;
++		gpio-ranges = <&gpio 0 0 190>;
++		interrupt-controller;
++		#interrupt-cells = <2>;
++		interrupts = <GIC_SPI 155 IRQ_TYPE_LEVEL_HIGH>;
++	};
++
++	i2c_src_clk: i2c-src-clk {
++		compatible = "fixed-clock";
++		#clock-cells = <0>;
++		clock-frequency = <136000000>;
++	};
++
++	i2c_0: i2c@11007000 {
++		compatible = "mediatek,mt6755-i2c";
++		reg = <0 0x11007000 0 0x1000>, <0 0x11000100 0 0x80>;
++		interrupts = <GIC_SPI 84 IRQ_TYPE_LEVEL_LOW>;
++		clocks = <&i2c_src_clk>, <&clk26m_ref>;
++		clock-names = "main", "dma";
++		clock-div = <10>;
++		clock-frequency = <100000>;
++		#address-cells = <1>;
++		#size-cells = <0>;
++
++		/* 0x3e: LCD bias (NT50358), programmed by lk: leave alone */
++
++		/*
++		 * Betterlife BLT7xx6 (chip type 0x43), firmware in its own flash. Stock: EINT1 falling
++		 * edge, reset on GPIO10 (pinctrl rst_output0/1), supply vtouch = VLDO28 2.8 V.
++		 */
++		touchscreen@2c {
++			compatible = "betterlife,blt7406";
++			reg = <0x2c>;
++			interrupts-extended = <&gpio 1 IRQ_TYPE_EDGE_FALLING>;
++			reset-gpios = <&gpio 10 GPIO_ACTIVE_LOW>;
++			vdd-supply = <&vldo28_fixed>;
++			touchscreen-size-x = <800>;
++			touchscreen-size-y = <1280>;
++		};
++	};
++
++	i2c_1: i2c@11008000 {
++		compatible = "mediatek,mt6755-i2c";
++		reg = <0 0x11008000 0 0x1000>, <0 0x11000180 0 0x80>;
++		interrupts = <GIC_SPI 85 IRQ_TYPE_LEVEL_LOW>;
++		clocks = <&i2c_src_clk>, <&clk26m_ref>;
++		clock-names = "main", "dma";
++		clock-div = <10>;
++		clock-frequency = <100000>;
++		#address-cells = <1>;
++		#size-cells = <0>;
++
++		accelerometer@62 {
++			compatible = "memsensing,msa311";
++			reg = <0x62>;
++		};
++
++		/* 0x63: RT4505 flash LED (stock leds-RT4505); left alone until the camera work */
++
++		/*
++		 * 0x6a: PSC5425E switching charger (stock psc5425e, "hl7005"), bq24157/fan5405
++		 * register layout but a non-TI vendor ID, so bq2415x would refuse it. Unmanaged it
++		 * falls back to its safe default charge settings 32 s after the last host access.
++		 */
++	};
++
++	i2c_2: i2c@11009000 {
++		compatible = "mediatek,mt6755-i2c";
++		reg = <0 0x11009000 0 0x1000>, <0 0x11000200 0 0x80>;
++		interrupts = <GIC_SPI 86 IRQ_TYPE_LEVEL_LOW>;
++		clocks = <&i2c_src_clk>, <&clk26m_ref>;
++		clock-names = "main", "dma";
++		clock-div = <10>;
++		clock-frequency = <100000>;
++		#address-cells = <1>;
++		#size-cells = <0>;
++
++		/* cameras: s5k5e3 rear @0x10 + AF @0x0c, gc2375h front @0x20 + AF @0x12 */
++	};
++
++	i2c_3: i2c@1100f000 {
++		compatible = "mediatek,mt6755-i2c";
++		reg = <0 0x1100f000 0 0x1000>, <0 0x11000280 0 0x80>;
++		interrupts = <GIC_SPI 87 IRQ_TYPE_LEVEL_LOW>;
++		clocks = <&i2c_src_clk>, <&clk26m_ref>;
++		clock-names = "main", "dma";
++		clock-div = <10>;
++		clock-frequency = <100000>;
++		#address-cells = <1>;
++		#size-cells = <0>;
++
++		/* 0x6b: MT6311 external buck, configured by the preloader: leave alone */
++	};
++
++	i2c_4: i2c@11011000 {
++		compatible = "mediatek,mt6755-i2c";
++		reg = <0 0x11011000 0 0x1000>, <0 0x11000300 0 0x80>;
++		interrupts = <GIC_SPI 88 IRQ_TYPE_LEVEL_LOW>;
++		clocks = <&i2c_src_clk>, <&clk26m_ref>;
++		clock-names = "main", "dma";
++		clock-div = <10>;
++		clock-frequency = <100000>;
++		#address-cells = <1>;
++		#size-cells = <0>;
++
++		/* 0x28: NFC controller, unbound on stock Android */
++	};
++
++	/* backlight: stock lcd-backlight led_mode 5 (CUST_BLS_PWM = DISP_PWM), as on the k50v1 */
++	disp_pwm: pwm@1100e000 {
++		compatible = "mediatek,mt6595-disp-pwm";
++		reg = <0 0x1100e000 0 0x1000>;
++		#pwm-cells = <2>;
++		clocks = <&clk26m_ref>, <&clk26m_ref>;
++		clock-names = "main", "mm";
++	};
++
++	backlight: backlight {
++		compatible = "pwm-backlight";
++		pwms = <&disp_pwm 0 39385>;
++		brightness-levels = <0 1023>;
++		num-interpolated-steps = <1023>;
++		default-brightness-level = <300>;
++	};
++
++	/* touch supply: VLDO28, switched on by the mt6755-pmic driver (MT6351 path) */
++	vldo28_fixed: regulator-vldo28 {
++		compatible = "regulator-fixed";
++		regulator-name = "vldo28";
++		regulator-min-microvolt = <2800000>;
++		regulator-max-microvolt = <2800000>;
++		regulator-always-on;
++	};
++
++	vmch_fixed: regulator-vmch {
++		compatible = "regulator-fixed";
++		regulator-name = "vmch";
++		regulator-min-microvolt = <2900000>;
++		regulator-max-microvolt = <2900000>;
++		regulator-always-on;
++	};
++
++	vmc_fixed: regulator-vmc {
++		compatible = "regulator-fixed";
++		regulator-name = "vmc";
++		regulator-min-microvolt = <2900000>;
++		regulator-max-microvolt = <2900000>;
++		regulator-always-on;
++	};
++
++	msdc1_src_clk: msdc1-src-clk {
++		compatible = "fixed-clock";
++		#clock-cells = <0>;
++		clock-frequency = <200000000>;
++	};
++
++	/* microSD: card detect on GPIO3 / EINT3, high = card present (stock msdc1_ins, cd_level) */
++	mmc1: mmc@11240000 {
++		compatible = "mediatek,mt6755-mmc", "mediatek,mt2701-mmc";
++		reg = <0 0x11240000 0 0x1000>;
++		interrupts = <GIC_SPI 80 IRQ_TYPE_LEVEL_LOW>;
++		clocks = <&msdc1_src_clk>, <&msdc0_hclk>;
++		clock-names = "source", "hclk";
++		bus-width = <4>;
++		max-frequency = <50000000>;
++		cap-sd-highspeed;
++		no-mmc;
++		no-sdio;
++		cd-gpios = <&gpio 3 GPIO_ACTIVE_HIGH>;
++		vmmc-supply = <&vmch_fixed>;
++		vqmmc-supply = <&vmc_fixed>;
++		mediatek,pins-preset;
++	};
++
++	/* CONSYS (Wi-Fi, BT, GPS, FM): same SoC block as the k50v1; out-of-tree drivers */
++	btif@1100c000 {
++		compatible = "mediatek,btif";
++		reg = <0 0x1100c000 0 0x1000>;
++		interrupts = <GIC_SPI 112 IRQ_TYPE_LEVEL_LOW>;
++		clocks = <&clk26m_ref>, <&clk26m_ref>;
++		clock-names = "btifc", "apdmac";
++	};
++	btif_tx@11000780 {
++		compatible = "mediatek,btif_tx";
++		reg = <0 0x11000780 0 0x80>;
++		interrupts = <GIC_SPI 111 IRQ_TYPE_LEVEL_LOW>;
++	};
++	btif_rx@11000800 {
++		compatible = "mediatek,btif_rx";
++		reg = <0 0x11000800 0 0x80>;
++		interrupts = <GIC_SPI 116 IRQ_TYPE_LEVEL_LOW>;
++	};
++	consys@18070000 {
++		compatible = "mediatek,mt6755-consys";
++		/* CONN MCU cfg, TOPRGU, TOPCKGEN+INFRACFG_AO, SPM */
++		reg = <0 0x18070000 0 0x200>, <0 0x10007000 0 0x100>,
++		      <0 0x10000000 0 0x2000>, <0 0x10006000 0 0x1000>;
++		interrupts = <GIC_SPI 237 IRQ_TYPE_LEVEL_LOW>,	/* BGF wakeup */
++			     <GIC_SPI 239 IRQ_TYPE_LEVEL_LOW>;	/* CONN WDT */
++		memory-region = <&consys_mem>;
++	};
++	wifi@180f0000 {
++		compatible = "mediatek,wifi";
++		reg = <0 0x180f0000 0 0x5c>;
++		interrupts = <GIC_SPI 238 IRQ_TYPE_LEVEL_LOW>;
++		clocks = <&clk26m_ref>;
++		clock-names = "wifi-dma";
++	};
+ 	thermal-zones {
+ 		cpu-thermal {
+ 			polling-delay-passive = <1000>;
+-- 
+2.47.3
+
