@@ -1,0 +1,14 @@
+#!/bin/sh
+# Mirror the kernel log to the expdb partition every 2 s (read back on Android with
+# scripts/readback.sh), so a hang that loses the journal still leaves a trace.
+P=$(grep -l "PARTNAME=expdb$" /sys/class/block/mmcblk0p*/uevent | head -1)
+[ -n "$P" ] || exit 0
+DEV=/dev/$(basename $(dirname $P))
+n=0
+while true; do
+  n=$((n + 1))
+  { echo "P25SV1-STAGE0-LOG seq=$n uptime=$(cut -d' ' -f1 /proc/uptime) debian"; dmesg; echo "P25SV1-STAGE0-END"; } > /run/disklog
+  dd if=/dev/zero bs=4096 count=8 2>/dev/null >> /run/disklog
+  dd if=/run/disklog of=$DEV bs=4096 conv=fsync 2>/dev/null
+  sleep 2
+done

@@ -1,0 +1,14 @@
+# USB gadget ethernet (g_ether): the tablet is 10.77.0.1 and hands the host 10.77.0.2.
+[Match]
+Name=usb0
+
+[Network]
+Address=10.77.0.1/24
+DHCPServer=yes
+ConfigureWithoutCarrier=yes
+
+[DHCPServer]
+PoolOffset=2
+PoolSize=1
+EmitDNS=no
+EmitRouter=no

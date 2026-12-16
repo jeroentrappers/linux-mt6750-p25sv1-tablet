@@ -1,0 +1,2 @@
+# The root is a directory on the cache partition, bind-mounted by the initramfs.
+tmpfs	/tmp	tmpfs	nosuid,nodev,size=256M	0	0

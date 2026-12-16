@@ -26,6 +26,7 @@ log "cmdline: $(cat /proc/cmdline)"
 
 # Keep the hardware watchdog fed (an unfed watchdog resets the SoC)
 [ -e /dev/watchdog ] && watchdog -t 5 -T 31 /dev/watchdog && log "watchdog fed"
+WDPID=$(pidof watchdog)
 
 # eMMC read-only, except the log partition. Only partitions are flagged: a read-only flag on the
 # whole-disk node would propagate to every partition, the log partition included.
@@ -37,8 +38,10 @@ i=0; while [ ! -b /dev/mmcblk0 ] && [ $i -lt 20 ]; do sleep 1; i=$((i+1)); done
 if [ -b /dev/mmcblk0 ]; then
   LP=$(grep -l "PARTNAME=$LOGPART\$" /sys/class/block/mmcblk0p*/uevent 2>/dev/null | head -1)
   LOGDEV=${LP:+/dev/$(basename $(dirname $LP))}
+  CP=$(grep -l "PARTNAME=cache\$" /sys/class/block/mmcblk0p*/uevent 2>/dev/null | head -1)
+  CDEV=${CP:+/dev/$(basename $(dirname $CP))}
   for b in /dev/mmcblk0p* /dev/mmcblk0boot* /dev/mmcblk0rpmb; do
-    [ -b "$b" ] && [ "$b" != "$LOGDEV" ] && blockdev --setro "$b"
+    [ -b "$b" ] && [ "$b" != "$LOGDEV" ] && [ "$b" != "$CDEV" ] && blockdev --setro "$b"
   done
   if [ -n "$LOGDEV" ]; then
     (
@@ -52,11 +55,12 @@ if [ -b /dev/mmcblk0 ]; then
         sleep 2
       done
     ) &
+    DISKLOG=$!
     log "kernel log mirrored to $LOGDEV ($LOGPART) every 2 s"
   else
     log "no $LOGPART partition: no disk log"
   fi
-  log "eMMC present after ${i}s, all partitions but $LOGPART read-only: $(blockdev --getsize64 /dev/mmcblk0) bytes"
+  log "eMMC present after ${i}s, all partitions but $LOGPART and cache read-only: $(blockdev --getsize64 /dev/mmcblk0) bytes"
   for f in name manfid date; do log "mmc0 $f=$(cat /sys/class/mmc_host/mmc0/mmc0:*/$f 2>/dev/null)"; done
   log "partitions: $(ls /sys/class/block | grep -c mmcblk0p)"
 else
@@ -92,5 +96,47 @@ fi
 
 # Errors and warnings from the kernel, once more at the end of the log
 dmesg | grep -iE "error|fail|warn|unable|timeout" | tail -40 | logf "dmesg:"
-log "stage 0 complete; hold the power button to turn the tablet off"
+log "stage 0 complete"
+
+# Stage 1: Debian 13 from /cache/debian (scripts/mkrootfs.sh + push-rootfs.sh). The first boot
+# runs the debootstrap second stage and the board setup; every boot then hands over to systemd.
+# Any failure, or a file /cache/debian.noboot, keeps this stage-0 shell (telnet) instead.
+R=/cache/debian
+boot_debian() {
+  [ -n "$CDEV" ] || { log "no cache partition"; return 1; }
+  mkdir -p /cache && mount -t ext4 -o noatime "$CDEV" /cache || { log "cannot mount cache ($CDEV)"; return 1; }
+  [ -e /cache/debian.noboot ] && { log "/cache/debian.noboot present: staying in stage 0"; return 1; }
+  [ -d $R/debootstrap ] || [ -x $R/usr/lib/systemd/systemd ] || { log "no Debian tree in $R"; return 1; }
+  for d in proc sys dev dev/pts; do mount -o bind /$d $R/$d; done
+  if [ -d $R/debootstrap ]; then
+    log "first boot: debootstrap second stage (a few minutes)"
+    if ! chroot $R /debootstrap/debootstrap --second-stage > /cache/debian-second-stage.log 2>&1; then
+      log "second stage FAILED (/cache/debian-second-stage.log):"; tail -15 /cache/debian-second-stage.log | logf "  "
+      return 1
+    fi
+    log "second stage done: $(df -h /cache | tail -1)"
+  fi
+  if [ -e $R/p25sv1-setup/setup.sh ]; then
+    if ! chroot $R /bin/sh /p25sv1-setup/setup.sh > /cache/debian-setup.log 2>&1; then
+      log "setup FAILED (/cache/debian-setup.log):"; tail -15 /cache/debian-setup.log | logf "  "
+      return 1
+    fi
+    log "board setup done"
+  fi
+  for d in dev/pts dev sys proc; do umount $R/$d; done
+  [ -x $R/usr/lib/systemd/systemd ] || { log "no systemd in $R"; return 1; }
+  return 0
+}
+if boot_debian; then
+  log "switching to Debian 13 (systemd); usb0 and ssh come from systemd-networkd and sshd"
+  # stage-0 services off; the watchdog feeder is killed hard (no magic close), so the watchdog
+  # stays armed until systemd takes it over (RuntimeWatchdogSec), or resets the board if it never does
+  kill $DISKLOG 2>/dev/null; killall udhcpd telnetd 2>/dev/null
+  ip addr flush dev usb0 2>/dev/null
+  kill -9 $WDPID 2>/dev/null
+  mkdir -p /newroot && mount -o bind $R /newroot
+  for d in dev proc sys; do mount --move /$d /newroot/$d; done
+  exec switch_root /newroot /usr/lib/systemd/systemd
+fi
+log "staying in stage 0; telnet 10.77.0.1"
 while true; do sleep 3600; done

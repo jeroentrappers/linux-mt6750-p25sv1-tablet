@@ -16,3 +16,5 @@
 !scripts/**
 !initramfs/
 !initramfs/**
+!rootfs/
+!rootfs/**

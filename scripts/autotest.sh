@@ -45,8 +45,26 @@ for i in $(seq 1 200); do
 done
 say "outcome: $OUTCOME"
 
+SSH="ssh -i work/ssh/p25sv1_ed25519 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5 -o LogLevel=ERROR root@10.77.0.1"
 if [ $OUTCOME = booted ]; then
-  sleep 15
+  # Debian (stage 1): the first boot runs the debootstrap second stage, so allow a while for ssh
+  # (stage 0's telnet is up during the second stage too, so only ssh or the timeout decides)
+  for i in $(seq 1 ${SSH_WAIT:-120}); do
+    timeout 3 bash -c "exec 3<>/dev/tcp/10.77.0.1/22" 2>/dev/null && { OUTCOME=debian; break; }
+    sleep 5
+  done
+  say "after boot: $OUTCOME"
+fi
+if [ $OUTCOME = debian ]; then
+  $SSH 'cat /etc/os-release | head -1; uname -a; uptime; df -h /; systemctl is-system-running; systemctl --failed --no-legend' > $L/$TAG-debian.txt 2>&1
+  $SSH 'journalctl -b --no-pager' > $L/$TAG-journal.txt 2>&1
+  $SSH 'dmesg' > $L/$TAG-dmesg-live.txt 2>&1
+  sed 's/^/  /' $L/$TAG-debian.txt | tee -a $S
+  say "journal $(wc -l < $L/$TAG-journal.txt) lines; dmesg $(wc -l < $L/$TAG-dmesg-live.txt) lines"
+  [ -n "${KEEP:-}" ] && { say "KEEP set: leaving Debian running"; kill $CATCH; exit 0; }
+  $SSH 'systemctl reboot' 2>/dev/null; say "asked Debian to reboot"
+  wait $CATCH 2>/dev/null
+elif [ $OUTCOME = booted ]; then
   IF=$(ip -o link | grep -oE "enx02_?4d_?54[0-9a-f_]*|enx024d54000002" | head -1)
   say "gadget interface: ${IF:-none}; addresses: $(ip -o -4 addr show ${IF:-lo} 2>/dev/null | awk '{print $4}')"
   if timeout 20 bash -c "exec 3<>/dev/tcp/10.77.0.1/23" 2>/dev/null; then

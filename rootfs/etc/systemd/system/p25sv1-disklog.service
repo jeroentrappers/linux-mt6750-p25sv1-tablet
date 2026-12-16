@@ -1,0 +1,11 @@
+[Unit]
+Description=Mirror the kernel log to the expdb partition
+DefaultDependencies=no
+After=systemd-udevd.service
+
+[Service]
+ExecStart=/usr/local/sbin/p25sv1-disklog
+Restart=always
+
+[Install]
+WantedBy=sysinit.target
