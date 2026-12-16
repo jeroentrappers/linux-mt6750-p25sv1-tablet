@@ -34,6 +34,26 @@ if [ "$NOW" != --now ]; then
   while pl; do sleep 0.05; done; echo "first preloader gone $(date +%T)"
 fi
 
+# CATCH_MODE=fastboot (default): no RAM capture; the preloader gets the FASTBOOT handshake, lk
+# starts in fastboot mode, and `fastboot reboot` takes the board to Android. Reliable, and after a
+# power-off the RAM is mostly lost anyway: the kernel side logs to expdb and the journal instead.
+# CATCH_MODE=da: read RAM through mtkclient's DA (for failures inside lk, whose ATF watchdog dump
+# survives in log_store), then a DA reboot; that last step has hung twice and may need the button.
+if [ "${CATCH_MODE:-fastboot}" = fastboot ]; then
+  echo "armed (fastboot): waiting for the next preloader $(date +%T)"
+  timeout ${CATCH_TIMEOUT:-900} venv/bin/python scripts/mtk-session.py meta FASTBOOT > "$O/$TAG-mtk.log" 2>&1
+  echo "meta FASTBOOT rc=$? $(date +%T)"; grep -iE "meta mode|error" "$O/$TAG-mtk.log" | tail -2
+  for i in $(seq 1 30); do fastboot devices 2>/dev/null | grep -q fastboot && break; sleep 1; done
+  if fastboot devices | grep -q fastboot; then
+    echo "lk fastboot up after ${i}s; rebooting to Android"
+    fastboot getvar all 2>&1 | grep -iE "version-bootloader|unlocked|slot" | head -3
+    fastboot reboot 2>&1 | tail -1
+  else
+    echo "no fastboot device after 30 s"
+  fi
+  exit 0
+fi
+
 CMDS="da peek $TRACE 0x40 --filename $O/$TAG-trace.bin"
 CMDS+=";da peek 0xb00c0000 0x20000 --filename $O/$TAG-marker-ramcon.bin"
 CMDS+=";da peek 0x44410000 0xe0000 --filename $O/$TAG-ramoops.bin"

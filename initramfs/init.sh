@@ -107,6 +107,8 @@ boot_debian() {
   mkdir -p /cache && mount -t ext4 -o noatime "$CDEV" /cache || { log "cannot mount cache ($CDEV)"; return 1; }
   [ -e /cache/debian.noboot ] && { log "/cache/debian.noboot present: staying in stage 0"; return 1; }
   [ -d $R/debootstrap ] || [ -x $R/usr/lib/systemd/systemd ] || { log "no Debian tree in $R"; return 1; }
+  # merged /usr: Android's toybox tar has been seen to drop one of these links
+  for l in bin sbin lib; do [ -e $R/$l ] || { ln -s usr/$l $R/$l; log "restored /$l -> usr/$l"; }; done
   for d in proc sys dev dev/pts; do mount -o bind /$d $R/$d; done
   if [ -d $R/debootstrap ]; then
     log "first boot: debootstrap second stage (a few minutes)"

@@ -44,11 +44,32 @@ The long-term plan, phase by phase, is in [docs/ROADMAP.md](docs/ROADMAP.md).
 | Root on stock Android | Done (Magisk) |
 | Hardware identification | Done ([docs/hardware.md](docs/hardware.md)) |
 | Board device tree (stage 0) | Done ([dts/](dts/)) |
-| First mainline boot | In progress |
+| First mainline boot (Linux 7.3.1, 8 CPUs, 3 GB, eMMC, USB network, framebuffer console) | Done |
+| Debian 13 with systemd, ssh over USB | Done (root in the cache partition) |
+| Unattended test loop (flash, boot, capture logs, back to Android) | Done ([scripts/autotest.sh](scripts/autotest.sh)) |
+| MT6351 PMIC, RTC, power key, battery | Next |
 
 ## How the tablet boots mainline
 
-The stock lk bootloader loads the mainline kernel from the `recovery` partition, as in the upstream project. Stock Android stays installed as a fallback.
+The stock lk bootloader loads the mainline kernel from the `recovery` partition, as in the upstream project. Stock Android stays installed as a fallback: `adb reboot recovery` boots Linux once; any reboot or failure ends back in Android.
+
+Debian lives in `/cache/debian`. `userdata` is full-disk encrypted with a key held by the TEE, which mainline cannot use, and Android only keeps OTA and recovery logs in `cache`.
+
+```
+scripts/build.sh                     # kernel, DTB, modules
+scripts/mkimage.sh <tag>             # boot image for the recovery partition (checks the DTB first)
+scripts/mkrootfs.sh                  # Debian 13 arm64 tree, no root or emulation needed
+scripts/push-rootfs.sh               # (Android, adb root) tree into /cache/debian
+scripts/autotest.sh <img> <tag>      # flash, boot, collect journal and dmesg over ssh, back to Android
+```
+
+On the first boot the initramfs runs the debootstrap second stage on the tablet itself. After a failure, `scripts/catch-boot.sh` catches the preloader as the board powers back on, starts lk in fastboot mode and reboots it into Android, so no buttons are needed. Kernel logs are mirrored to the unused `expdb` partition (`scripts/readback.sh`).
+
+### Bring-up notes
+
+- The upstream kernel-entry code writes MT6353 PMIC registers; this board has an MT6351, where those writes switch it off. They are behind `SERIAL_EARLYCON_RAM_MT6353_PMIC` (patch 0102), off here.
+- lk adds its own `/reserved-memory` nodes for ram_console, pstore and minirdump and halts in `reserved_memory_conflict_check()` if the DTB declares overlapping regions. `scripts/check-dtb.py` refuses such DTBs.
+- After an lk-level hang, ATF leaves a register dump in the `log_store` buffer (0x7ff80000), which survives the power cycle: `CATCH_MODE=da scripts/catch-boot.sh` reads it.
 
 ## License
 
