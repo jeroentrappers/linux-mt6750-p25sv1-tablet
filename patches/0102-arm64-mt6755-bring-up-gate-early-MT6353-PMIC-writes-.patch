@@ -1,0 +1,114 @@
+From cae81e1f6f4b789d14d2f16e3aafabb5e41ee934 Mon Sep 17 00:00:00 2001
+From: Jeroen Trappers <jeroen.trappers@gmail.com>
+Date: Wed, 16 Dec 2026 19:24:31 +0100
+Subject: [PATCH 102/102] arm64: mt6755 bring-up: gate early MT6353 PMIC
+ writes, share SoC bring-up with P25sv1
+
+The kernel-entry bring-up code in head.S writes MT6353 PMIC registers (VEMC33 power cycle at 0x0a8a, WDTRSTB mode at 0x02aa). On boards with an MT6351 PMIC these addresses control other functions: on the P25sv1 tablet the screen went dark and the tablet powered off. Put them behind SERIAL_EARLYCON_RAM_MT6353_PMIC (default y, so k50v1 is unchanged).
+
+Let the P25sv1 board use the SoC-only bring-up (USB clocks, microSD pads, lk display layers, SPM CPU power-on); PMIC and VBUS code stay k50v1-only.
+---
+ arch/arm64/kernel/head.S              |  3 +++
+ drivers/soc/mediatek/mt6755-bringup.c | 18 ++++++++++++++----
+ drivers/tty/serial/Kconfig            | 10 ++++++++++
+ 3 files changed, 27 insertions(+), 4 deletions(-)
+
+diff --git a/arch/arm64/kernel/head.S b/arch/arm64/kernel/head.S
+index 63c047224..24da8bb60 100644
+--- a/arch/arm64/kernel/head.S
++++ b/arch/arm64/kernel/head.S
+@@ -134,6 +134,8 @@ SYM_CODE_START(primary_entry)
+ 	 * cleanly (boot ROM can read a freshly powered eMMC) instead of
+ 	 * looping in BROM and powering off.
+ 	 */
++#ifdef CONFIG_SERIAL_EARLYCON_RAM_MT6353_PMIC
++	/* MT6353 register addresses: must not run on boards with another PMIC (MT6351) */
+ 	movz	x9, #0xd000
+ 	movk	x9, #0x1000, lsl #16		/* PWRAP base 0x1000d000 */
+ 	movz	w12, #0xc240
+@@ -159,6 +161,7 @@ SYM_CODE_START(primary_entry)
+ 	movz	w12, #0x0003
+ 	movk	w12, #0x8155, lsl #16
+ 	bl	bringup_pwrap_write
++#endif /* CONFIG_SERIAL_EARLYCON_RAM_MT6353_PMIC */
+ 	movz	x9, #0x7000
+ 	movk	x9, #0x1000, lsl #16		/* TOPRGU WDT_MODE */
+ 	ldr	w10, [x9]
+diff --git a/drivers/soc/mediatek/mt6755-bringup.c b/drivers/soc/mediatek/mt6755-bringup.c
+index c13c00eaa..2e7026969 100644
+--- a/drivers/soc/mediatek/mt6755-bringup.c
++++ b/drivers/soc/mediatek/mt6755-bringup.c
+@@ -26,11 +26,21 @@
+ #define  INFRA_PDN_CLR2		0x0a8
+ #define  INFRA_PDN_STA2		0x0ac
+ 
++/*
++ * SoC-level bring-up (clocks, pads, display layers, CPU power-on) applies to every MT6750
++ * tablet board here; PMIC-specific code stays limited to the k50v1 board (MT6353).
++ */
++static bool mt6755_bringup_board(void)
++{
++	return of_machine_is_compatible("mediatek,k50v1-tablet") ||
++	       of_machine_is_compatible("mediatek,p25sv1-tablet");
++}
++
+ static int __init mt6755_bringup_clocks(void)
+ {
+ 	void __iomem *top, *infra;
+ 
+-	if (!of_machine_is_compatible("mediatek,k50v1-tablet"))
++	if (!mt6755_bringup_board())
+ 		return 0;
+ 	top = ioremap(TOPCKGEN, 0x1000);
+ 	infra = ioremap(INFRACFG, 0x1000);
+@@ -68,7 +78,7 @@ static int __init mt6755_bringup_msdc1_pads(void)
+ 	void __iomem *io;
+ 	u32 old;
+ 
+-	if (!of_machine_is_compatible("mediatek,k50v1-tablet"))
++	if (!mt6755_bringup_board())
+ 		return 0;
+ 	io = ioremap(IOCFG_0, 0x100);
+ 	if (!io)
+@@ -104,7 +114,7 @@ static int __init mt6755_bringup_lk_layers(void)
+ 	u32 con, keep = 0;
+ 	int n;
+ 
+-	if (!of_machine_is_compatible("mediatek,k50v1-tablet"))
++	if (!mt6755_bringup_board())
+ 		return 0;
+ 	fb = of_find_compatible_node(NULL, NULL, "simple-framebuffer");
+ 	if (!fb)
+@@ -213,7 +223,7 @@ static DEFINE_RAW_SPINLOCK(spm_cpu_lock);
+ 
+ static bool mt6755_spm_cpu_ok(void)
+ {
+-	if (!of_machine_is_compatible("mediatek,k50v1-tablet"))
++	if (!mt6755_bringup_board())
+ 		return false;
+ 	if (!spm)
+ 		spm = ioremap(SPM_BASE, 0x1000);
+diff --git a/drivers/tty/serial/Kconfig b/drivers/tty/serial/Kconfig
+index c298572de..7cfd58a83 100644
+--- a/drivers/tty/serial/Kconfig
++++ b/drivers/tty/serial/Kconfig
+@@ -77,6 +77,16 @@ config SERIAL_EARLYCON_RAM_FORCE
+ 	bool "Force RAM console from the start of setup_arch (bring-up hack)"
+ 	depends on ARM64 && SERIAL_EARLYCON
+ 
++config SERIAL_EARLYCON_RAM_MT6353_PMIC
++	bool "Early MT6353 PMIC writes at kernel entry (k50v1 bring-up)"
++	depends on SERIAL_EARLYCON_RAM_FORCE
++	default y
++	help
++	  At kernel entry, power-cycle the eMMC supply (VEMC33) and arm the
++	  PMIC watchdog full-reset mode through the PMIC wrapper, using MT6353
++	  register addresses. Say N on boards with a different PMIC, such as
++	  MT6351: these addresses control other functions there.
++
+ config SERIAL_EARLYCON_RAM_BASE
+ 	hex "Physical base of the forced RAM console (64K)"
+ 	depends on SERIAL_EARLYCON_RAM_FORCE
+-- 
+2.47.3
+

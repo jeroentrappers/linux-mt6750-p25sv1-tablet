@@ -4,8 +4,8 @@
 #  - USB CDC Ethernet: tablet 10.77.0.1, laptop gets 10.77.0.2 by DHCP; telnet 10.77.0.1 for a shell
 #  - everything is logged to /dev/kmsg, which lands in ramoops: after the reboot into Android
 #    the log is in /sys/fs/pstore/console-ramoops
-#  - reboots by itself after STAY_MIN minutes (touch /tmp/stay to keep it up)
-STAY_MIN=10
+#  - stays up until the power button is held (no automatic reboot: on this board a reboot without
+#    the PMIC power cycle turns the tablet off)
 
 /bin/busybox mkdir -p /bin /sbin /usr/bin /usr/sbin /proc /sys /dev /tmp /pstore /etc
 /bin/busybox --install -s
@@ -27,13 +27,36 @@ log "cmdline: $(cat /proc/cmdline)"
 # Keep the hardware watchdog fed (an unfed watchdog resets the SoC)
 [ -e /dev/watchdog ] && watchdog -t 5 -T 31 /dev/watchdog && log "watchdog fed"
 
-# eMMC strictly read-only: whole disk first, then every partition and boot area
+# eMMC read-only, except the log partition. Only partitions are flagged: a read-only flag on the
+# whole-disk node would propagate to every partition, the log partition included.
+# The log goes to "expdb" (MTK exception database, unused on this tablet, in the offline backup):
+# a header line, then the full kernel log, rewritten every 2 s with fsync, so it survives the
+# power-off this board does instead of a reboot. Read back on Android: scripts/readback.sh.
+LOGPART=expdb
 i=0; while [ ! -b /dev/mmcblk0 ] && [ $i -lt 20 ]; do sleep 1; i=$((i+1)); done
 if [ -b /dev/mmcblk0 ]; then
-  for b in /dev/mmcblk0 /dev/mmcblk0p* /dev/mmcblk0boot* /dev/mmcblk0rpmb; do
-    [ -b "$b" ] && blockdev --setro "$b"
+  LP=$(grep -l "PARTNAME=$LOGPART\$" /sys/class/block/mmcblk0p*/uevent 2>/dev/null | head -1)
+  LOGDEV=${LP:+/dev/$(basename $(dirname $LP))}
+  for b in /dev/mmcblk0p* /dev/mmcblk0boot* /dev/mmcblk0rpmb; do
+    [ -b "$b" ] && [ "$b" != "$LOGDEV" ] && blockdev --setro "$b"
   done
-  log "eMMC present after ${i}s, set read-only: $(blockdev --getsize64 /dev/mmcblk0) bytes"
+  if [ -n "$LOGDEV" ]; then
+    (
+      n=0
+      while true; do
+        n=$((n + 1))
+        { echo "P25SV1-STAGE0-LOG seq=$n uptime=$(cut -d' ' -f1 /proc/uptime)"; dmesg; echo "P25SV1-STAGE0-END"; } > /tmp/disklog
+        # pad to whole 4 KiB blocks so stale text from a longer earlier snapshot is overwritten
+        dd if=/dev/zero bs=4096 count=8 2>/dev/null >> /tmp/disklog
+        dd if=/tmp/disklog of=$LOGDEV bs=4096 conv=fsync 2>/dev/null
+        sleep 2
+      done
+    ) &
+    log "kernel log mirrored to $LOGDEV ($LOGPART) every 2 s"
+  else
+    log "no $LOGPART partition: no disk log"
+  fi
+  log "eMMC present after ${i}s, all partitions but $LOGPART read-only: $(blockdev --getsize64 /dev/mmcblk0) bytes"
   for f in name manfid date; do log "mmc0 $f=$(cat /sys/class/mmc_host/mmc0/mmc0:*/$f 2>/dev/null)"; done
   log "partitions: $(ls /sys/class/block | grep -c mmcblk0p)"
 else
@@ -69,10 +92,5 @@ fi
 
 # Errors and warnings from the kernel, once more at the end of the log
 dmesg | grep -iE "error|fail|warn|unable|timeout" | tail -40 | logf "dmesg:"
-log "stage 0 complete, rebooting in ${STAY_MIN} min (touch /tmp/stay to keep running)"
-
-end=$(( $(cut -d. -f1 /proc/uptime) + STAY_MIN * 60 ))
-while [ "$(cut -d. -f1 /proc/uptime)" -lt "$end" ] || [ -e /tmp/stay ]; do sleep 5; done
-log "rebooting"
-sync
-reboot -f
+log "stage 0 complete; hold the power button to turn the tablet off"
+while true; do sleep 3600; done

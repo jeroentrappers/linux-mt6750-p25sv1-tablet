@@ -93,6 +93,16 @@
 			pmsg-size = <0x10000>;
 		};
 
+		/*
+		 * Bring-up RAM console: CONFIG_SERIAL_EARLYCON_RAM_FORCE writes the kernel-entry
+		 * marker at 0xb00c0000 and the early log at 0xb00d0000 from the start of setup_arch.
+		 * Without this reservation the kernel hands that memory out and corrupts itself.
+		 */
+		bringup-ramcon@b00c0000 {
+			reg = <0x0 0xb00c0000 0x0 0x40000>;
+			no-map;
+		};
+
 		minirdump@444f0000 {
 			reg = <0x0 0x444f0000 0x0 0x10000>;
 			no-map;

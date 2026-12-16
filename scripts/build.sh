@@ -8,6 +8,8 @@ cd "$(dirname "$0")/.."
 TOP=$PWD
 SRC=$TOP/linux OUT=$TOP/work/out
 BOOT_VERBOSE=${BOOT_VERBOSE:-1}
+# bring-up: stay on a panic (0) so the message remains on screen; set PANIC=10 for unattended use
+PANIC=${PANIC:-0}
 # board files live in dts/ in this repository: copy them into the kernel tree
 KD=$SRC/arch/arm64/boot/dts/mediatek
 cp dts/mt6750-p25sv1-tablet.dts dts/mt6750-p25sv1-overlay-sink.dtsi $KD/
@@ -57,7 +59,7 @@ if [ ! -f $OUT/.config ] || [ "${1:-all}" = config ]; then
            MAGIC_SYSRQ PANIC_ON_OOPS IKCONFIG IKCONFIG_PROC; do
     $C -e $o
   done
-  $C --set-val PANIC_TIMEOUT 10
+  $C --set-val PANIC_TIMEOUT $PANIC
   # stage 2: eMMC (mtk-sd), USB device (mtu3 + t-phy) with CDC Ethernet gadget
   for o in MMC MMC_BLOCK MMC_MTK EXT4_FS EFI_PARTITION PARTITION_ADVANCED REGULATOR REGULATOR_FIXED_VOLTAGE \
            USB_SUPPORT USB_GADGET USB_MTU3 USB_MTU3_DUAL_ROLE PHY_MTK_TPHY USB_ETH NETDEVICES INET DEBUG_FS \
@@ -98,8 +100,10 @@ if [ ! -f $OUT/.config ] || [ "${1:-all}" = config ]; then
   # (or tablet-splash animates) until the login prompt or an error message
   $C -e FRAMEBUFFER_CONSOLE_ROTATION -e FRAMEBUFFER_CONSOLE_DEFERRED_TAKEOVER -d MTK_SOCINFO
   if [ "${BOOT_VERBOSE:-0}" = 1 ]; then VERB="loglevel=8 ignore_loglevel"; else VERB="quiet"; fi
-  $C --set-str CMDLINE "console=tty0 fbcon=rotate:1 $VERB clk_ignore_unused pd_ignore_unused panic=10 rdinit=/init keep_bootcon g_ether.dev_addr=02:4d:54:00:00:02 g_ether.host_addr=02:4d:54:00:00:01"
+  $C --set-str CMDLINE "console=tty0 fbcon=rotate:1 $VERB clk_ignore_unused pd_ignore_unused panic=$PANIC rdinit=/init keep_bootcon g_ether.dev_addr=02:4d:54:00:00:02 g_ether.host_addr=02:4d:54:00:00:01"
   $C -e CMDLINE_FORCE -e SERIAL_EARLYCON_RAM_FORCE
+  # P25sv1 has an MT6351 PMIC: no early MT6353 register writes at kernel entry
+  $C -d SERIAL_EARLYCON_RAM_MT6353_PMIC
   $M olddefconfig
 fi
 [ "${1:-all}" = config ] && exit 0
