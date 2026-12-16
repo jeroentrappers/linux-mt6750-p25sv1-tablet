@@ -14,28 +14,22 @@ The tablet's stock firmware reports fake specifications. These are the real ones
 | RAM | 24 GB | About 3 GB |
 | Storage | 2 TB | 32 GB eMMC (31,268,536,320 bytes) |
 | Screen | 1920×1200 | 800×1280 MIPI DSI, 10.1" |
-| Rear camera | 48 MP | 5 MP (s5k5e3 or gc5025) |
+| Rear camera | 48 MP | 5 MP (Samsung s5k5e3) |
+| Front camera | 24 MP | 2 MP (GalaxyCore gc2375h) |
 | Battery | 25,000 mAh | 4,000 mAh |
 | Android | 16 | 10, security patch 2021-03-05, kernel 3.18.119 |
 
-Board details from the stock kernel config (`kernel/stock.config`):
-
-- Board project: `P25sv1_64_bsp` (Xunhu ODM)
-- Panel driver candidates in lk: JD9365DA and ER88577 variants, all 800×1280 DSI 4-lane
-- Touchscreen: Silead GSL at I2C 0x40; Focaltech SPI driver also built in
-- Connectivity: `CONSYS_6755` (Wi-Fi, Bluetooth, GPS, FM)
-- GPU: Mali-T860 (Midgard r29p0)
-- PMIC: MT6351 or MT6353 with an MT6311 external buck; to be confirmed
-- Camera sensors built in: s5k5e3, gc5025, sp250a, ov2680, gc2375h, bf3905, sp0a09
+The board project is `P25sv1_64_bsp` (Xunhu ODM). The full parts list, with the mainline driver status of each part, is in [docs/hardware.md](docs/hardware.md).
 
 ## Differences from the k50v1 board
 
 | Part | k50v1 (upstream project) | P25sv1 (this tablet) |
 | --- | --- | --- |
-| Panel | JD9365D | JD9365DA or ER88577; to be confirmed |
-| Touchscreen | Silead GSL3670 | Silead GSL at 0x40; model to be confirmed |
-| PMIC | MT6353 | MT6351 or MT6353; to be confirmed |
-| Cameras | OV8856, GC2365 | s5k5e3 or gc5025, plus a 2 MP front sensor |
+| PMIC | MT6353 | MT6351 + MT6311 external buck |
+| Panel | JD9365D | ER88577, BOE 10.1" IPS, DSI 4-lane video mode |
+| Touchscreen | Silead GSL3670 | Betterlife (BTL) at I2C0 0x2c |
+| Accelerometer | QMA6100P | MSA311 |
+| Cameras | OV8856, GC2365 | s5k5e3 (5 MP), gc2375h (2 MP) |
 
 ## Status
 
@@ -44,8 +38,8 @@ Board details from the stock kernel config (`kernel/stock.config`):
 | Bootloader unlock | Done (seccfg via mtkclient; the SoC has no secure boot) |
 | Full partition backup | Done (kept offline, not in this repository) |
 | Root on stock Android | Done (Magisk) |
-| Panel and PMIC identification | Next |
-| Board device tree | Not started |
+| Hardware identification | Done ([docs/hardware.md](docs/hardware.md)) |
+| Board device tree | Next |
 | First mainline boot | Not started |
 
 ## How the tablet boots mainline
