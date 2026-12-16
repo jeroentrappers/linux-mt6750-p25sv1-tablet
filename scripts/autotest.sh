@@ -26,6 +26,7 @@ tablet_usb() { lsusb | grep -E "0e8d:|18d1:|0525:|1d6b:0104" | cut -c24-80 | tr 
 
 android_up 300 || { say "Android not reachable over adb; nothing done"; exit 1; }
 say "Android up; image $IMG ($(sha256sum < $IMG | cut -c1-16))"
+scripts/push-modules.sh >> $S 2>&1 || say "module push failed"
 scripts/readback.sh $TAG-before --clear >> $S 2>&1
 
 scripts/catch-boot.sh $TAG > $L/$TAG-catch.out 2>&1 &
@@ -56,9 +57,12 @@ if [ $OUTCOME = booted ]; then
   say "after boot: $OUTCOME"
 fi
 if [ $OUTCOME = debian ]; then
+  $SSH "date -u -s @$(date +%s) >/dev/null" 2>/dev/null   # no RTC driver yet: host time
   $SSH 'cat /etc/os-release | head -1; uname -a; uptime; df -h /; systemctl is-system-running; systemctl --failed --no-legend' > $L/$TAG-debian.txt 2>&1
   $SSH 'journalctl -b --no-pager' > $L/$TAG-journal.txt 2>&1
   $SSH 'dmesg' > $L/$TAG-dmesg-live.txt 2>&1
+  $SSH 'bash -s' < scripts/hwreport.sh > $L/$TAG-hwreport.txt 2>&1
+  say "hardware report: $L/$TAG-hwreport.txt"
   sed 's/^/  /' $L/$TAG-debian.txt | tee -a $S
   say "journal $(wc -l < $L/$TAG-journal.txt) lines; dmesg $(wc -l < $L/$TAG-dmesg-live.txt) lines"
   [ -n "${KEEP:-}" ] && { say "KEEP set: leaving Debian running"; kill $CATCH; exit 0; }

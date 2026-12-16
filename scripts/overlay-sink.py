@@ -7,7 +7,7 @@ target label is missing. Labels that exist as real nodes in our DTS are left out
 import re
 import sys
 
-REAL_NODES = {'chosen', 'memory'}  # labelled in mt6750-p25sv1-tablet.dts itself
+REAL_NODES = {'chosen', 'memory', 'mmc1'}  # labelled in mt6750-p25sv1-tablet.dts itself
 
 src = open(sys.argv[1]).read()
 fixups = re.search(r'__fixups__ \{(.*?)\n\t\};', src, re.S).group(1)

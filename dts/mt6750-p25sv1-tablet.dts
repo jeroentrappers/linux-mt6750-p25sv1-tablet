@@ -35,6 +35,12 @@
 	aliases {
 		serial0 = &uart0;
 		mmc0 = &mmc0;
+		mmc1 = &mmc1;
+		i2c0 = &i2c_0;
+		i2c1 = &i2c_1;
+		i2c2 = &i2c_2;
+		i2c3 = &i2c_3;
+		i2c4 = &i2c_4;
 	};
 
 	chosen: chosen {
@@ -259,6 +265,152 @@
 		nvmem-cells = <&thermal_calibration>;
 		nvmem-cell-names = "calibration-data";
 		#thermal-sensor-cells = <1>;
+	};
+
+	/*
+	 * Board peripherals, from the stock driver bindings (Android /sys/bus/i2c: only these are
+	 * bound; the stock DT lists many alternative parts the ODM could have fitted).
+	 */
+	gpio: pinctrl@10005000 {   /* not "pio": that label belongs to the lk overlay sink */
+		compatible = "mediatek,mt6755-pinctrl";
+		reg = <0 0x10005000 0 0x1000>, <0 0x1000b000 0 0x1000>;
+		reg-names = "iocfg0", "eint";
+		gpio-controller;
+		#gpio-cells = <2>;
+		gpio-ranges = <&gpio 0 0 190>;
+		interrupt-controller;
+		#interrupt-cells = <2>;
+		interrupts = <GIC_SPI 155 IRQ_TYPE_LEVEL_HIGH>;
+	};
+
+	i2c_src_clk: i2c-src-clk {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <136000000>;
+	};
+
+	i2c_0: i2c@11007000 {
+		compatible = "mediatek,mt6755-i2c";
+		reg = <0 0x11007000 0 0x1000>, <0 0x11000100 0 0x80>;
+		interrupts = <GIC_SPI 84 IRQ_TYPE_LEVEL_LOW>;
+		clocks = <&i2c_src_clk>, <&clk26m_ref>;
+		clock-names = "main", "dma";
+		clock-div = <10>;
+		clock-frequency = <100000>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		/*
+		 * 0x2c: Betterlife touch controller (stock betterlife_ts; no mainline driver yet).
+		 * 0x3e: LCD bias (NT50358), programmed by lk: leave alone.
+		 */
+	};
+
+	i2c_1: i2c@11008000 {
+		compatible = "mediatek,mt6755-i2c";
+		reg = <0 0x11008000 0 0x1000>, <0 0x11000180 0 0x80>;
+		interrupts = <GIC_SPI 85 IRQ_TYPE_LEVEL_LOW>;
+		clocks = <&i2c_src_clk>, <&clk26m_ref>;
+		clock-names = "main", "dma";
+		clock-div = <10>;
+		clock-frequency = <100000>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		accelerometer@62 {
+			compatible = "memsensing,msa311";
+			reg = <0x62>;
+		};
+
+		/* 0x63: RT4505 flash LED (stock leds-RT4505); left alone until the camera work */
+
+		/*
+		 * 0x6a: PSC5425E switching charger (stock psc5425e, "hl7005"), bq24157/fan5405
+		 * register layout but a non-TI vendor ID, so bq2415x would refuse it. Unmanaged it
+		 * falls back to its safe default charge settings 32 s after the last host access.
+		 */
+	};
+
+	i2c_2: i2c@11009000 {
+		compatible = "mediatek,mt6755-i2c";
+		reg = <0 0x11009000 0 0x1000>, <0 0x11000200 0 0x80>;
+		interrupts = <GIC_SPI 86 IRQ_TYPE_LEVEL_LOW>;
+		clocks = <&i2c_src_clk>, <&clk26m_ref>;
+		clock-names = "main", "dma";
+		clock-div = <10>;
+		clock-frequency = <100000>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		/* cameras: s5k5e3 rear @0x10 + AF @0x0c, gc2375h front @0x20 + AF @0x12 */
+	};
+
+	i2c_3: i2c@1100f000 {
+		compatible = "mediatek,mt6755-i2c";
+		reg = <0 0x1100f000 0 0x1000>, <0 0x11000280 0 0x80>;
+		interrupts = <GIC_SPI 87 IRQ_TYPE_LEVEL_LOW>;
+		clocks = <&i2c_src_clk>, <&clk26m_ref>;
+		clock-names = "main", "dma";
+		clock-div = <10>;
+		clock-frequency = <100000>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		/* 0x6b: MT6311 external buck, configured by the preloader: leave alone */
+	};
+
+	i2c_4: i2c@11011000 {
+		compatible = "mediatek,mt6755-i2c";
+		reg = <0 0x11011000 0 0x1000>, <0 0x11000300 0 0x80>;
+		interrupts = <GIC_SPI 88 IRQ_TYPE_LEVEL_LOW>;
+		clocks = <&i2c_src_clk>, <&clk26m_ref>;
+		clock-names = "main", "dma";
+		clock-div = <10>;
+		clock-frequency = <100000>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		/* 0x28: NFC controller, unbound on stock Android */
+	};
+
+	vmch_fixed: regulator-vmch {
+		compatible = "regulator-fixed";
+		regulator-name = "vmch";
+		regulator-min-microvolt = <2900000>;
+		regulator-max-microvolt = <2900000>;
+		regulator-always-on;
+	};
+
+	vmc_fixed: regulator-vmc {
+		compatible = "regulator-fixed";
+		regulator-name = "vmc";
+		regulator-min-microvolt = <2900000>;
+		regulator-max-microvolt = <2900000>;
+		regulator-always-on;
+	};
+
+	msdc1_src_clk: msdc1-src-clk {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <200000000>;
+	};
+
+	/* microSD: card detect on GPIO3 / EINT3, high = card present (stock msdc1_ins, cd_level) */
+	mmc1: mmc@11240000 {
+		compatible = "mediatek,mt6755-mmc", "mediatek,mt2701-mmc";
+		reg = <0 0x11240000 0 0x1000>;
+		interrupts = <GIC_SPI 80 IRQ_TYPE_LEVEL_LOW>;
+		clocks = <&msdc1_src_clk>, <&msdc0_hclk>;
+		clock-names = "source", "hclk";
+		bus-width = <4>;
+		max-frequency = <50000000>;
+		cap-sd-highspeed;
+		no-mmc;
+		no-sdio;
+		cd-gpios = <&gpio 3 GPIO_ACTIVE_HIGH>;
+		vmmc-supply = <&vmch_fixed>;
+		vqmmc-supply = <&vmc_fixed>;
+		mediatek,pins-preset;
 	};
 
 	thermal-zones {

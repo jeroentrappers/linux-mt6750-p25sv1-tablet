@@ -1,0 +1,17 @@
+#!/bin/bash
+# Hardware report, run on the tablet under Debian (autotest pipes it over ssh): what the kernel
+# found and bound, per subsystem. Read-only.
+sec() { echo; echo "## $*"; }
+sec kernel; uname -r; cat /proc/cmdline
+sec "probe problems"; dmesg | grep -iE "probe.*fail|failed to|deferred|error -|timeout|unable to" | grep -v regulatory | tail -30
+sec "deferred probes"; cat /sys/kernel/debug/devices_deferred 2>/dev/null || mount -t debugfs none /sys/kernel/debug 2>/dev/null && cat /sys/kernel/debug/devices_deferred 2>/dev/null
+sec i2c; for d in /sys/bus/i2c/devices/*; do n=$(cat $d/name 2>/dev/null); drv=$(basename "$(readlink $d/driver 2>/dev/null)"); echo "$(basename $d) ${n} ${drv:--}"; done
+sec iio; for d in /sys/bus/iio/devices/iio:device*; do [ -e "$d" ] || continue; echo "$(basename $d) $(cat $d/name)"; for f in $d/in_*_raw; do [ -e "$f" ] && echo "  $(basename $f)=$(cat $f 2>&1)"; done; done
+sec input; grep -E "^N:|^H:" /proc/bus/input/devices
+sec mmc; for h in /sys/class/mmc_host/mmc*; do echo "$(basename $h): $(ls $h | grep -E '^mmc[0-9]:' | tr '\n' ' ')"; done; lsblk -d -o NAME,SIZE,TYPE 2>/dev/null
+sec power_supply; for p in /sys/class/power_supply/*; do [ -e "$p" ] && echo "$(basename $p): $(cat $p/type) $(cat $p/status 2>/dev/null) $(cat $p/capacity 2>/dev/null)"; done
+sec rtc; ls /sys/class/rtc 2>/dev/null; date
+sec thermal; for z in /sys/class/thermal/thermal_zone*; do echo "$(cat $z/type) $(cat $z/temp)"; done
+sec "leds/backlight"; ls /sys/class/leds /sys/class/backlight 2>/dev/null
+sec modules; lsmod | sort
+sec gpio; cat /sys/kernel/debug/gpio 2>/dev/null | head -20

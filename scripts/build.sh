@@ -104,6 +104,8 @@ if [ ! -f $OUT/.config ] || [ "${1:-all}" = config ]; then
   $C -e CMDLINE_FORCE -e SERIAL_EARLYCON_RAM_FORCE
   # P25sv1 has an MT6351 PMIC: no early MT6353 register writes at kernel entry
   $C -d SERIAL_EARLYCON_RAM_MT6353_PMIC
+  # P25sv1 board drivers (DT batch 1): MSA311 accelerometer
+  $C -m MSA311
   $M olddefconfig
 fi
 [ "${1:-all}" = config ] && exit 0
