@@ -373,6 +373,23 @@
 		/* 0x28: NFC controller, unbound on stock Android */
 	};
 
+	/* backlight: stock lcd-backlight led_mode 5 (CUST_BLS_PWM = DISP_PWM), as on the k50v1 */
+	disp_pwm: pwm@1100e000 {
+		compatible = "mediatek,mt6595-disp-pwm";
+		reg = <0 0x1100e000 0 0x1000>;
+		#pwm-cells = <2>;
+		clocks = <&clk26m_ref>, <&clk26m_ref>;
+		clock-names = "main", "mm";
+	};
+
+	backlight: backlight {
+		compatible = "pwm-backlight";
+		pwms = <&disp_pwm 0 39385>;
+		brightness-levels = <0 1023>;
+		num-interpolated-steps = <1023>;
+		default-brightness-level = <300>;
+	};
+
 	vmch_fixed: regulator-vmch {
 		compatible = "regulator-fixed";
 		regulator-name = "vmch";

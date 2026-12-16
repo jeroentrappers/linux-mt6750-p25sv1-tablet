@@ -13,6 +13,6 @@ sec power_supply; for p in /sys/class/power_supply/*; do [ -e "$p" ] && echo "$(
 sec rtc; for r in /sys/class/rtc/rtc*; do [ -e "$r" ] && echo "$(basename $r) $(cat $r/name) $(cat $r/date) $(cat $r/time) (system $(date -u +%F\ %T))"; done
 sec pmic; dmesg | grep -i "mt6755-pmic"
 sec thermal; for z in /sys/class/thermal/thermal_zone*; do echo "$(cat $z/type) $(cat $z/temp)"; done
-sec "leds/backlight"; ls /sys/class/leds /sys/class/backlight 2>/dev/null
+sec "leds/backlight"; ls /sys/class/leds 2>/dev/null; for b in /sys/class/backlight/*; do [ -e "$b" ] && echo "$(basename $b): brightness $(cat $b/brightness)/$(cat $b/max_brightness) actual $(cat $b/actual_brightness)"; done
 sec modules; lsmod | sort
 sec gpio; cat /sys/kernel/debug/gpio 2>/dev/null | head -20
