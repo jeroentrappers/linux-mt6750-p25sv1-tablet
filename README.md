@@ -31,6 +31,10 @@ The board project is `P25sv1_64_bsp` (Xunhu ODM). The full parts list, with the 
 | Accelerometer | QMA6100P | MSA311 |
 | Cameras | OV8856, GC2365 | s5k5e3 (5 MP), gc2375h (2 MP) |
 
+## Roadmap
+
+The long-term plan, phase by phase, is in [docs/ROADMAP.md](docs/ROADMAP.md).
+
 ## Status
 
 | Component | Status |
@@ -39,8 +43,8 @@ The board project is `P25sv1_64_bsp` (Xunhu ODM). The full parts list, with the 
 | Full partition backup | Done (kept offline, not in this repository) |
 | Root on stock Android | Done (Magisk) |
 | Hardware identification | Done ([docs/hardware.md](docs/hardware.md)) |
-| Board device tree | Next |
-| First mainline boot | Not started |
+| Board device tree (stage 0) | Done ([dts/](dts/)) |
+| First mainline boot | In progress |
 
 ## How the tablet boots mainline
 

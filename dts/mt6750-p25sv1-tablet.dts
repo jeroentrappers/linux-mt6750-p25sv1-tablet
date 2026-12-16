@@ -1,0 +1,296 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * MT6750 tablet, board P25sv1_64_bsp (sold as "VOVE Pad16-Pro" / "Pad6s-Pro"), stage 0 bring-up.
+ *
+ * Derived from mt6750-k50v1-tablet.dts (github.com/pminervini/linux-mt6750-tablet).
+ * Differences from k50v1 that matter here:
+ *  - PMIC is MT6351, not MT6353: no PMIC driver, and no watchdog "restart-cycle-vemc"
+ *    (it writes MT6353 register 0x02aa through the PMIC wrapper at probe).
+ *  - lk's framebuffer reservation (mblock-7) starts at 0x7f1d0000, not 0x7f190000.
+ *  - Touch (Betterlife), accelerometer (MSA311) and cameras differ: not described yet.
+ *
+ * Stage 0 scope: CPUs, eMMC (kept read-only by the initramfs), USB device mode (CDC Ethernet),
+ * lk's framebuffer as console, SoC thermal, watchdog. Nothing that writes PMIC registers.
+ */
+
+/dts-v1/;
+
+#include "mt6755.dtsi"
+#include <dt-bindings/phy/phy.h>
+#include <dt-bindings/gpio/gpio.h>
+
+/ {
+	model = "MT6750 tablet P25sv1";
+	compatible = "mediatek,p25sv1-tablet", "mediatek,mt6755";
+
+	/* ATF of this era: PSCI 0.1 with explicit function IDs (as stock) */
+	psci {
+		compatible = "arm,psci";
+		method = "smc";
+		cpu_suspend = <0x84000001>;
+		cpu_off = <0x84000002>;
+		cpu_on = <0x84000003>;
+	};
+
+	aliases {
+		serial0 = &uart0;
+		mmc0 = &mmc0;
+	};
+
+	chosen: chosen {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		/* must exist, lk rewrites it */
+		bootargs = "";
+		stdout-path = &framebuffer0;
+
+		/*
+		 * Display left running by lk: start of lk's mblock-7-framebuffer
+		 * (0x7f1d0000, 0xdb0000 bytes on this board), 800x1280 at 32 bpp, stride 3200.
+		 */
+		framebuffer0: framebuffer@7f1d0000 {
+			compatible = "simple-framebuffer";
+			reg = <0x0 0x7f1d0000 0x0 0x3e8000>;
+			width = <800>;
+			height = <1280>;
+			stride = <(800 * 4)>;
+			format = "a8r8g8b8";
+		};
+	};
+
+	memory: memory@40000000 {
+		device_type = "memory";
+		/* lk overwrites this with the real size (3 GiB on this board) */
+		reg = <0x0 0x40000000 0x0 0xc0000000>;
+	};
+
+	/*
+	 * Only the static regions the stock DTB has: lk appends its own mblock
+	 * reservations and hangs if we pre-declare overlapping ones.
+	 */
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		ram_console@44400000 {
+			reg = <0x0 0x44400000 0x0 0x10000>;
+			no-map;
+		};
+
+		/*
+		 * Stock 3.18 ramoops parameters, so after a reboot into stock Android
+		 * our log shows up as /sys/fs/pstore/console-ramoops.
+		 */
+		ramoops@44410000 {
+			compatible = "ramoops";
+			reg = <0x0 0x44410000 0x0 0xe0000>;
+			record-size = <0x1000>;
+			console-size = <0x40000>;
+			ftrace-size = <0x1000>;
+			pmsg-size = <0x10000>;
+		};
+
+		minirdump@444f0000 {
+			reg = <0x0 0x444f0000 0x0 0x10000>;
+			no-map;
+		};
+
+		preloader@44800000 {
+			reg = <0x0 0x44800000 0x0 0x100000>;
+			no-map;
+		};
+
+		lk@46000000 {
+			reg = <0x0 0x46000000 0x0 0x400000>;
+			no-map;
+		};
+	};
+
+	/*
+	 * lk applies the ODM overlay from the "odmdtbo" partition and ASSERTs if any
+	 * target label is missing. Every label it targets gets a parking node here,
+	 * without "compatible", so nothing probes from it. Generated from this
+	 * board's own ov0.dtbo (see scripts/overlay-sink.py).
+	 */
+	lk-overlay-sink {
+#include "mt6750-p25sv1-overlay-sink.dtsi"
+	};
+
+	/* Clocks and supplies as lk/preloader left them (fixed, always on) */
+	msdc0_src_clk: msdc0-src-clk {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <400000000>;
+	};
+
+	msdc0_hclk: msdc0-hclk {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <273000000>;
+	};
+
+	ssusb_sys_clk: ssusb-sys-clk {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <124800000>;
+	};
+
+	clk26m_ref: clk26m-ref {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <26000000>;
+	};
+
+	vemc_fixed: regulator-vemc {
+		compatible = "regulator-fixed";
+		regulator-name = "vemc33";
+		regulator-min-microvolt = <3000000>;
+		regulator-max-microvolt = <3000000>;
+		regulator-always-on;
+	};
+
+	vio18_fixed: regulator-vio18 {
+		compatible = "regulator-fixed";
+		regulator-name = "vio18";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		regulator-always-on;
+	};
+
+	vusb33_fixed: regulator-vusb33 {
+		compatible = "regulator-fixed";
+		regulator-name = "vusb33";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		regulator-always-on;
+	};
+
+	/* eMMC: legacy timing only, lk's pin setup kept */
+	mmc0: mmc@11230000 {
+		compatible = "mediatek,mt6755-mmc", "mediatek,mt2701-mmc";
+		reg = <0 0x11230000 0 0x1000>;
+		interrupts = <GIC_SPI 79 IRQ_TYPE_LEVEL_LOW>;
+		clocks = <&msdc0_src_clk>, <&msdc0_hclk>;
+		clock-names = "source", "hclk";
+		bus-width = <8>;
+		max-frequency = <25000000>;
+		cap-mmc-highspeed;
+		non-removable;
+		no-sd;
+		no-sdio;
+		vmmc-supply = <&vemc_fixed>;
+		vqmmc-supply = <&vio18_fixed>;
+		mediatek,pins-preset;
+	};
+
+	u3phy: t-phy@11290000 {
+		compatible = "mediatek,mt6755-tphy", "mediatek,generic-tphy-v1";
+		reg = <0 0x11290000 0 0x800>;
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		u2port0: usb-phy@11290800 {
+			reg = <0 0x11290800 0 0x100>;
+			clocks = <&clk26m_ref>;
+			clock-names = "ref";
+			#phy-cells = <1>;
+			mediatek,force-vbus;
+		};
+
+		u3port0: usb-phy@11290900 {
+			reg = <0 0x11290900 0 0x700>;
+			clocks = <&clk26m_ref>;
+			clock-names = "ref";
+			#phy-cells = <1>;
+		};
+	};
+
+	/*
+	 * Device mode only for stage 0: this board's USB-C ID and VBUS-out GPIOs are
+	 * not known yet, so no connector, no host mode, no 5 V output.
+	 */
+	ssusb: usb@11271000 {
+		compatible = "mediatek,mt6755-mtu3", "mediatek,mtu3";
+		reg = <0 0x11271000 0 0x2e00>, <0 0x11280700 0 0x100>;
+		reg-names = "mac", "ippc";
+		interrupts = <GIC_SPI 72 IRQ_TYPE_LEVEL_LOW>;
+		phys = <&u2port0 PHY_TYPE_USB2>;
+		mediatek,u3p-dis-msk = <1>;
+		clocks = <&ssusb_sys_clk>;
+		clock-names = "sys_ck";
+		vusb33-supply = <&vusb33_fixed>;
+		dr_mode = "peripheral";
+		maximum-speed = "high-speed";
+	};
+
+	/* SoC thermal: orderly shutdown at 105 C */
+	efuse: efuse@10206000 {
+		compatible = "mediatek,efuse";
+		reg = <0 0x10206000 0 0x1000>;
+		#address-cells = <1>;
+		#size-cells = <1>;
+
+		thermal_calibration: calib@180 {
+			reg = <0x180 0xc>;
+		};
+	};
+
+	ap_auxadc: adc@11001000 {
+		compatible = "mediatek,mt6755-auxadc";
+		reg = <0 0x11001000 0 0x1000>;
+	};
+
+	ap_apmixedsys: syscon@1000c000 {
+		compatible = "mediatek,mt6755-apmixedsys", "syscon";
+		reg = <0 0x1000c000 0 0x1000>;
+	};
+
+	soc_thermal: thermal@1100b000 {
+		compatible = "mediatek,mt6755-thermal";
+		reg = <0 0x1100b000 0 0x1000>;
+		clocks = <&clk26m_ref>, <&clk26m_ref>;
+		clock-names = "therm", "auxadc";
+		mediatek,auxadc = <&ap_auxadc>;
+		mediatek,apmixedsys = <&ap_apmixedsys>;
+		nvmem-cells = <&thermal_calibration>;
+		nvmem-cell-names = "calibration-data";
+		#thermal-sensor-cells = <1>;
+	};
+
+	thermal-zones {
+		cpu-thermal {
+			polling-delay-passive = <1000>;
+			polling-delay = <2000>;
+			thermal-sensors = <&soc_thermal 0>;
+
+			trips {
+				cpu_hot: cpu-hot {
+					temperature = <90000>;
+					hysteresis = <5000>;
+					type = "hot";
+				};
+				cpu_crit: cpu-crit {
+					temperature = <105000>;
+					hysteresis = <2000>;
+					type = "critical";
+				};
+			};
+		};
+	};
+
+	/* No "restart-cycle-vemc": that path writes MT6353 registers */
+	watchdog@10007000 {
+		compatible = "mediatek,mt6589-wdt";
+		mediatek,restart-bypass-pwrkey;
+		reg = <0 0x10007000 0 0x100>;
+	};
+};
+
+&{/timer} {
+	/* CNTFRQ is not reliably programmed by this firmware (stock DT sets it) */
+	clock-frequency = <13000000>;
+};
