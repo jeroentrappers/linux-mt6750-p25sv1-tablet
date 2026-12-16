@@ -106,6 +106,8 @@ if [ ! -f $OUT/.config ] || [ "${1:-all}" = config ]; then
   $C -d SERIAL_EARLYCON_RAM_MT6353_PMIC
   # P25sv1 board drivers (DT batch 1): MSA311 accelerometer
   $C -m MSA311
+  # Betterlife touchscreen (new driver, drivers/input/touchscreen/betterlife_ts.c)
+  $C -m TOUCHSCREEN_BETTERLIFE
   $M olddefconfig
 fi
 [ "${1:-all}" = config ] && exit 0

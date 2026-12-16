@@ -1,0 +1,220 @@
+From 435965c6e782a7d4158120e8b60fed40b478023f Mon Sep 17 00:00:00 2001
+From: Jeroen Trappers <jeroen.trappers@gmail.com>
+Date: Wed, 16 Dec 2026 22:48:13 +0100
+Subject: [PATCH 104/105] soc: mediatek: mt6755-pmic: MT6351 battery, USB
+ supply, power key, touch supply
+
+MT6351 path: battery voltage (BATSNS) and NTC temperature (BATON) from the AUXADC through its own request register (0x0E98; 0x0E9A is RQST0_CLR on this PMIC), charger presence from CHR_CON0 RGS_CHRDET (0x0F78 b5), a voltage-based capacity estimate, the power key from TOPSTATUS at 0x0220, and VLDO28 (touch supply, off after lk) switched on. Addresses taken from the MT6351 register headers and checked against the running stock firmware.
+---
+ drivers/soc/mediatek/mt6755-pmic.c | 158 ++++++++++++++++++++++++++++-
+ 1 file changed, 153 insertions(+), 5 deletions(-)
+
+diff --git a/drivers/soc/mediatek/mt6755-pmic.c b/drivers/soc/mediatek/mt6755-pmic.c
+index e358e3dc5..8d8d0ddd8 100644
+--- a/drivers/soc/mediatek/mt6755-pmic.c
++++ b/drivers/soc/mediatek/mt6755-pmic.c
+@@ -964,7 +964,15 @@ static int __init mt6755_pmic_init(void)
+ 			pwrap = NULL;
+ 			return -ENODEV;
+ 		}
+-		pr_info("mt6755-pmic: MT6351 (SWCID 0x%04x): RTC, reboot alarm and power-off only\n", id);
++		pr_info("mt6755-pmic: MT6351 (SWCID 0x%04x)\n", id);
++		/*
++		 * touch controller supply: stock vtouch = VLDO28, fixed 2.8 V, on in Android
++		 * (LDO_VLDO28_CON0 0x0AA2 b1 RG_VLDO28_EN; verified on stock: 0x1802)
++		 */
++		if (!mt6755_pmic_read(0x0AA2, &id) && !(id & BIT(1))) {
++			mt6755_pmic_rmw(0x0AA2, 1, 1, 1);
++			pr_info("mt6755-pmic: VLDO28 (touch) switched on\n");
++		}
+ 		pmic_kobj = kobject_create_and_add("mt6755_pmic", kernel_kobj);
+ 		return 0;
+ 	}
+@@ -1312,8 +1320,10 @@ static const struct rtc_class_ops mt6755_rtc_ops = {
+ };
+ 
+ /* ---------------- power key ---------------- */
+-#define TOPSTATUS		0x021C
++#define TOPSTATUS		0x021C	/* MT6353 */
++#define MT6351_TOPSTATUS	0x0220	/* same bits: b1 PWRKEY_DEB, b2 HOMEKEY_DEB, 1 = released */
+ #define TOPSTATUS_PWRKEY_DEB	BIT(1)
++static u16 topstatus_reg = TOPSTATUS;
+ 
+ static struct input_dev *pwrkey_input;
+ static struct delayed_work pwrkey_work;
+@@ -1323,7 +1333,7 @@ static void pwrkey_work_fn(struct work_struct *w)
+ {
+ 	u16 v;
+ 
+-	if (!mt6755_pmic_read(TOPSTATUS, &v)) {
++	if (!mt6755_pmic_read(topstatus_reg, &v)) {
+ 		bool down = !(v & TOPSTATUS_PWRKEY_DEB);
+ 
+ 		if (down != pwrkey_down) {
+@@ -1352,7 +1362,7 @@ static void pwrkey_init(struct device *parent)
+ 		pwrkey_input = NULL;
+ 		return;
+ 	}
+-	mt6755_pmic_read(TOPSTATUS, &v);
++	mt6755_pmic_read(topstatus_reg, &v);
+ 	pwrkey_down = !(v & TOPSTATUS_PWRKEY_DEB);
+ 	pr_info("mt6755-pmic: power key input, TOPSTATUS 0x%04x (%s)\n", v,
+ 		pwrkey_down ? "pressed?!" : "released");
+@@ -1360,6 +1370,140 @@ static void pwrkey_init(struct device *parent)
+ 	queue_delayed_work(system_dfl_wq, &pwrkey_work, 0);
+ }
+ 
++/*
++ * MT6351 (P25sv1): battery voltage and temperature from the AUXADC, charger presence from CHRDET.
++ * Charging itself is done by the external PSC5425E (I2C1 0x6a), not by this PMIC. The AUXADC
++ * data registers match the MT6353's; the request register does not (0x0E9A is RQST0_CLR here).
++ * The AUXADC clocks stay as the preloader left them: stock samples with them as they are.
++ */
++#define MT6351_CHR_CON0		0x0F78	/* b5 RGS_CHRDET */
++#define MT6351_AUXADC_RQST0_SET	0x0E98
++#define MT6351_ADC_BATSNS	0x0E2E	/* ch0: b15 ready, [14:0], mV = raw * 3 * 1800 / 32768 */
++#define MT6351_ADC_BATON	0x0E06	/* ch3: b15 ready, [11:0], mV = raw * 1800 / 4096 */
++
++static int mt6351_adc_mv(int ch, u16 reg, int bits, int mul, int *mv)
++{
++	int ret = -ETIMEDOUT;
++	u16 v;
++
++	mutex_lock(&adc_lock);
++	mt6755_pmic_write(MT6351_AUXADC_RQST0_SET, BIT(ch));
++	usleep_range(1000, 1500);
++	for (int i = 0; i < 100; i++) {
++		if (mt6755_pmic_read(reg, &v)) {
++			ret = -EIO;
++			break;
++		}
++		if (v & 0x8000) {
++			*mv = (int)(v & ((1 << bits) - 1)) * mul * 1800 >> bits;
++			ret = 0;
++			break;
++		}
++		usleep_range(100, 200);
++	}
++	mutex_unlock(&adc_lock);
++	return ret;
++}
++
++static bool mt6351_chrdet(void)
++{
++	u16 v = 0;
++
++	return !mt6755_pmic_read(MT6351_CHR_CON0, &v) && (v & BIT(5));
++}
++
++static enum power_supply_property mt6351_bat_props[] = {
++	POWER_SUPPLY_PROP_STATUS, POWER_SUPPLY_PROP_PRESENT, POWER_SUPPLY_PROP_TECHNOLOGY,
++	POWER_SUPPLY_PROP_VOLTAGE_NOW, POWER_SUPPLY_PROP_VOLTAGE_MAX_DESIGN,
++	POWER_SUPPLY_PROP_CAPACITY, POWER_SUPPLY_PROP_TEMP, POWER_SUPPLY_PROP_SCOPE,
++};
++
++static int mt6351_bat_get(struct power_supply *psy, enum power_supply_property psp,
++			  union power_supply_propval *val)
++{
++	int mv, t10, ret;
++
++	switch (psp) {
++	case POWER_SUPPLY_PROP_STATUS:
++		if (!mt6351_chrdet())
++			val->intval = POWER_SUPPLY_STATUS_DISCHARGING;
++		else if (!mt6351_adc_mv(0, MT6351_ADC_BATSNS, 15, 3, &mv) && mv >= 4150)
++			val->intval = POWER_SUPPLY_STATUS_FULL;
++		else
++			val->intval = POWER_SUPPLY_STATUS_CHARGING;
++		return 0;
++	case POWER_SUPPLY_PROP_PRESENT:
++		val->intval = 1;
++		return 0;
++	case POWER_SUPPLY_PROP_TECHNOLOGY:
++		val->intval = POWER_SUPPLY_TECHNOLOGY_LION;
++		return 0;
++	case POWER_SUPPLY_PROP_VOLTAGE_MAX_DESIGN:
++		val->intval = 4200000;
++		return 0;
++	case POWER_SUPPLY_PROP_SCOPE:
++		val->intval = POWER_SUPPLY_SCOPE_SYSTEM;
++		return 0;
++	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
++	case POWER_SUPPLY_PROP_CAPACITY:
++		ret = mt6351_adc_mv(0, MT6351_ADC_BATSNS, 15, 3, &mv);
++		if (ret)
++			return ret;
++		/* voltage-based estimate (no coulomb counting yet); reads high while charging */
++		val->intval = psp == POWER_SUPPLY_PROP_VOLTAGE_NOW ? mv * 1000 : ocv_capacity(mv);
++		return 0;
++	case POWER_SUPPLY_PROP_TEMP:
++		/* stock NTC: 16.9 kOhm pull-up to 1.8 V, as on the k50v1 (estimate, not calibrated) */
++		ret = mt6351_adc_mv(3, MT6351_ADC_BATON, 12, 1, &mv);
++		if (!ret)
++			ret = ntc_temp(mv, &t10);
++		if (!ret)
++			val->intval = t10;
++		return ret;
++	default:
++		return -EINVAL;
++	}
++}
++
++static int mt6351_usb_get(struct power_supply *psy, enum power_supply_property psp,
++			  union power_supply_propval *val)
++{
++	if (psp != POWER_SUPPLY_PROP_ONLINE)
++		return -EINVAL;
++	val->intval = mt6351_chrdet();
++	return 0;
++}
++
++static const struct power_supply_desc mt6351_bat_desc = {
++	.name = "battery", .type = POWER_SUPPLY_TYPE_BATTERY,
++	.properties = mt6351_bat_props, .num_properties = ARRAY_SIZE(mt6351_bat_props),
++	.get_property = mt6351_bat_get,
++};
++
++static const struct power_supply_desc mt6351_usb_desc = {
++	.name = "usb", .type = POWER_SUPPLY_TYPE_USB,
++	.properties = usb_props, .num_properties = ARRAY_SIZE(usb_props),
++	.get_property = mt6351_usb_get,
++};
++
++static void mt6351_psy_init(struct device *parent)
++{
++	struct power_supply_config cfg = {};
++	int mv;
++
++	if (!mt6351_adc_mv(0, MT6351_ADC_BATSNS, 15, 3, &mv))
++		pr_info("mt6755-pmic: MT6351 battery %d mV, charger %s\n", mv,
++			mt6351_chrdet() ? "present" : "absent");
++	bat_psy = power_supply_register(parent, &mt6351_bat_desc, &cfg);
++	if (IS_ERR(bat_psy))
++		bat_psy = NULL;
++	cfg.supplied_to = usb_supplied_to;
++	cfg.num_supplicants = ARRAY_SIZE(usb_supplied_to);
++	usb_psy = power_supply_register(parent, &mt6351_usb_desc, &cfg);
++	if (IS_ERR(usb_psy))
++		usb_psy = NULL;
++}
++
+ static int __init mt6755_battery_init(void)
+ {
+ 	struct power_supply_config cfg = {};
+@@ -1387,8 +1531,12 @@ static int __init mt6755_battery_init(void)
+ 						    mt6755_restart_prepare, NULL)))
+ 			pr_warn("mt6755-pmic: restart-prepare handler failed\n");
+ 	}
+-	if (!pmic_is_mt6353)		/* MT6351: battery, charger and power key still to come */
++	if (!pmic_is_mt6353) {		/* MT6351: own battery/usb supplies, power key at 0x0220 */
++		mt6351_psy_init(&pdev->dev);
++		topstatus_reg = MT6351_TOPSTATUS;
++		pwrkey_init(&pdev->dev);
+ 		return 0;
++	}
+ 	bat_psy = power_supply_register(&pdev->dev, &bat_desc, &cfg);
+ 	if (IS_ERR(bat_psy)) {
+ 		pr_warn("mt6755-pmic: battery psy: %ld\n", PTR_ERR(bat_psy));
+-- 
+2.47.3
+

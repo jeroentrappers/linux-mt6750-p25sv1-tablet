@@ -300,10 +300,21 @@
 		#address-cells = <1>;
 		#size-cells = <0>;
 
+		/* 0x3e: LCD bias (NT50358), programmed by lk: leave alone */
+
 		/*
-		 * 0x2c: Betterlife touch controller (stock betterlife_ts; no mainline driver yet).
-		 * 0x3e: LCD bias (NT50358), programmed by lk: leave alone.
+		 * Betterlife BLT7xx6 (chip type 0x43), firmware in its own flash. Stock: EINT1 falling
+		 * edge, reset on GPIO10 (pinctrl rst_output0/1), supply vtouch = VLDO28 2.8 V.
 		 */
+		touchscreen@2c {
+			compatible = "betterlife,blt7406";
+			reg = <0x2c>;
+			interrupts-extended = <&gpio 1 IRQ_TYPE_EDGE_FALLING>;
+			reset-gpios = <&gpio 10 GPIO_ACTIVE_LOW>;
+			vdd-supply = <&vldo28_fixed>;
+			touchscreen-size-x = <800>;
+			touchscreen-size-y = <1280>;
+		};
 	};
 
 	i2c_1: i2c@11008000 {
@@ -388,6 +399,15 @@
 		brightness-levels = <0 1023>;
 		num-interpolated-steps = <1023>;
 		default-brightness-level = <300>;
+	};
+
+	/* touch supply: VLDO28, switched on by the mt6755-pmic driver (MT6351 path) */
+	vldo28_fixed: regulator-vldo28 {
+		compatible = "regulator-fixed";
+		regulator-name = "vldo28";
+		regulator-min-microvolt = <2800000>;
+		regulator-max-microvolt = <2800000>;
+		regulator-always-on;
 	};
 
 	vmch_fixed: regulator-vmch {

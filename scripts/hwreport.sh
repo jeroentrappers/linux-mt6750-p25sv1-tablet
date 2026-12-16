@@ -9,9 +9,9 @@ sec i2c; for d in /sys/bus/i2c/devices/*; do n=$(cat $d/name 2>/dev/null); drv=$
 sec iio; for d in /sys/bus/iio/devices/iio:device*; do [ -e "$d" ] || continue; echo "$(basename $d) $(cat $d/name)"; for f in $d/in_*_raw; do [ -e "$f" ] && echo "  $(basename $f)=$(cat $f 2>&1)"; done; done
 sec input; grep -E "^N:|^H:" /proc/bus/input/devices
 sec mmc; for h in /sys/class/mmc_host/mmc*; do echo "$(basename $h): $(ls $h | grep -E '^mmc[0-9]:' | tr '\n' ' ')"; done; lsblk -d -o NAME,SIZE,TYPE 2>/dev/null
-sec power_supply; for p in /sys/class/power_supply/*; do [ -e "$p" ] && echo "$(basename $p): $(cat $p/type) $(cat $p/status 2>/dev/null) $(cat $p/capacity 2>/dev/null)"; done
+sec power_supply; for p in /sys/class/power_supply/*; do [ -e "$p" ] && { echo "$(basename $p):"; grep -v "^DEVTYPE" $p/uevent | sed "s/^/  /"; }; done
 sec rtc; for r in /sys/class/rtc/rtc*; do [ -e "$r" ] && echo "$(basename $r) $(cat $r/name) $(cat $r/date) $(cat $r/time) (system $(date -u +%F\ %T))"; done
-sec pmic; dmesg | grep -i "mt6755-pmic"
+sec pmic; dmesg | grep -iE "mt6755-pmic|betterlife|touch"; for r in 0x0AA2 0x0220 0x0F78; do echo $r > /sys/kernel/mt6755_pmic/reg 2>/dev/null && echo "$r: $(cat /sys/kernel/mt6755_pmic/reg)"; done
 sec thermal; for z in /sys/class/thermal/thermal_zone*; do echo "$(cat $z/type) $(cat $z/temp)"; done
 sec "leds/backlight"; ls /sys/class/leds 2>/dev/null; for b in /sys/class/backlight/*; do [ -e "$b" ] && echo "$(basename $b): brightness $(cat $b/brightness)/$(cat $b/max_brightness) actual $(cat $b/actual_brightness)"; done
 sec modules; lsmod | sort
