@@ -10,7 +10,8 @@ sec iio; for d in /sys/bus/iio/devices/iio:device*; do [ -e "$d" ] || continue; 
 sec input; grep -E "^N:|^H:" /proc/bus/input/devices
 sec mmc; for h in /sys/class/mmc_host/mmc*; do echo "$(basename $h): $(ls $h | grep -E '^mmc[0-9]:' | tr '\n' ' ')"; done; lsblk -d -o NAME,SIZE,TYPE 2>/dev/null
 sec power_supply; for p in /sys/class/power_supply/*; do [ -e "$p" ] && echo "$(basename $p): $(cat $p/type) $(cat $p/status 2>/dev/null) $(cat $p/capacity 2>/dev/null)"; done
-sec rtc; ls /sys/class/rtc 2>/dev/null; date
+sec rtc; for r in /sys/class/rtc/rtc*; do [ -e "$r" ] && echo "$(basename $r) $(cat $r/name) $(cat $r/date) $(cat $r/time) (system $(date -u +%F\ %T))"; done
+sec pmic; dmesg | grep -i "mt6755-pmic"
 sec thermal; for z in /sys/class/thermal/thermal_zone*; do echo "$(cat $z/type) $(cat $z/temp)"; done
 sec "leds/backlight"; ls /sys/class/leds /sys/class/backlight 2>/dev/null
 sec modules; lsmod | sort
