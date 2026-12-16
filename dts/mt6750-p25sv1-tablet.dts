@@ -70,28 +70,22 @@
 	 * Only the static regions the stock DTB has: lk appends its own mblock
 	 * reservations and hangs if we pre-declare overlapping ones.
 	 */
+	/*
+	 * lk adds its own mblock nodes here (ram_console 0x44400000, pstore 0x44410000,
+	 * minirdump 0x444f0000, atf, framebuffer, log_store, ccci...) and halts in
+	 * reserved_memory_conflict_check() ("fatal error keep while (1)", then a watchdog
+	 * power-off) if any node here overlaps one of them. Only regions lk does not add.
+	 */
 	reserved-memory {
 		#address-cells = <2>;
 		#size-cells = <2>;
 		ranges;
 
-		ram_console@44400000 {
-			reg = <0x0 0x44400000 0x0 0x10000>;
-			no-map;
-		};
 
 		/*
 		 * Stock 3.18 ramoops parameters, so after a reboot into stock Android
 		 * our log shows up as /sys/fs/pstore/console-ramoops.
 		 */
-		ramoops@44410000 {
-			compatible = "ramoops";
-			reg = <0x0 0x44410000 0x0 0xe0000>;
-			record-size = <0x1000>;
-			console-size = <0x40000>;
-			ftrace-size = <0x1000>;
-			pmsg-size = <0x10000>;
-		};
 
 		/*
 		 * Bring-up RAM console: CONFIG_SERIAL_EARLYCON_RAM_FORCE writes the kernel-entry
@@ -103,10 +97,6 @@
 			no-map;
 		};
 
-		minirdump@444f0000 {
-			reg = <0x0 0x444f0000 0x0 0x10000>;
-			no-map;
-		};
 
 		preloader@44800000 {
 			reg = <0x0 0x44800000 0x0 0x100000>;
