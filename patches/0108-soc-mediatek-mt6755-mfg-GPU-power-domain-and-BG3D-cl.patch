@@ -1,0 +1,277 @@
+From 677453867767d7f58f55ada9d7d2bf689c8b4f7f Mon Sep 17 00:00:00 2001
+From: Jeroen Trappers <jeroen.trappers@gmail.com>
+Date: Wed, 16 Dec 2026 23:23:41 +0100
+Subject: [PATCH 108/109] soc: mediatek: mt6755-mfg: GPU power domain and BG3D
+ clock
+
+One generic power domain for the SPM MFG_ASYNC + MFG MTCMOS (vendor order, MFG SRAM ack bit 16, bus protect bit 21) and the MFGCFG BG3D gate as a clock, with the vendor MFGCFG+0x1c write after ungating. Enough for Panfrost on the Mali-T860 at the boot OPP; no DVFS.
+---
+ drivers/soc/mediatek/Makefile     |   2 +-
+ drivers/soc/mediatek/mt6755-mfg.c | 245 ++++++++++++++++++++++++++++++
+ 2 files changed, 246 insertions(+), 1 deletion(-)
+ create mode 100644 drivers/soc/mediatek/mt6755-mfg.c
+
+diff --git a/drivers/soc/mediatek/Makefile b/drivers/soc/mediatek/Makefile
+index dc260551e..793a57a5a 100644
+--- a/drivers/soc/mediatek/Makefile
++++ b/drivers/soc/mediatek/Makefile
+@@ -9,4 +9,4 @@ obj-$(CONFIG_MTK_MMSYS) += mtk-mmsys.o
+ obj-$(CONFIG_MTK_MMSYS) += mtk-mutex.o
+ obj-$(CONFIG_MTK_SVS) += mtk-svs.o
+ obj-$(CONFIG_MTK_SOCINFO) += mtk-socinfo.o
+-obj-$(CONFIG_ARCH_MEDIATEK) += mt6755-bringup.o mt6755-pmic.o
++obj-$(CONFIG_ARCH_MEDIATEK) += mt6755-bringup.o mt6755-pmic.o mt6755-mfg.o
+diff --git a/drivers/soc/mediatek/mt6755-mfg.c b/drivers/soc/mediatek/mt6755-mfg.c
+new file mode 100644
+index 000000000..6184e2c57
+--- /dev/null
++++ b/drivers/soc/mediatek/mt6755-mfg.c
+@@ -0,0 +1,245 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * MT6755/MT6750 GPU (Mali-T860 MP2) power and clock glue, enough for Panfrost:
++ *  - one power domain covering the SPM MTCMOS MFG_ASYNC and MFG, switched in the vendor order
++ *    (MFG_ASYNC then MFG on, reverse off; MFG has SRAM PDN bit 8 / ack bit 16 and bus protect
++ *    bit 21 in INFRACFG_AO TOPAXI_PROTECTEN);
++ *  - one clock, the MFGCFG BG3D gate, whose parent is mfg_sel as the preloader leaves it
++ *    (MMPLL at 520 MHz, ungated). After ungating, MFGCFG+0x1c = 7 as the vendor glue does on
++ *    every power-up (meaning undocumented).
++ * Register sources: docs/chips/mt6755-gpu.md. No DVFS yet: the GPU runs at the boot OPP
++ * (520 MHz, VGPU 1.0 V as left by the preloader).
++ */
++
++#include <linux/clk-provider.h>
++#include <linux/delay.h>
++#include <linux/io.h>
++#include <linux/iopoll.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/of_address.h>
++#include <linux/platform_device.h>
++#include <linux/pm_domain.h>
++
++#define SPM_POWERON_CONFIG_EN	0x000
++#define SPM_PROJECT_KEY		0x0b160001
++#define SPM_PWR_STATUS		0x180
++#define SPM_PWR_STATUS_2ND	0x184
++#define SPM_MFG_ASYNC_PWR_CON	0x334
++#define SPM_MFG_PWR_CON		0x338
++#define MFG_ASYNC_STA		BIT(23)
++#define MFG_STA			BIT(4)
++
++#define PWR_RST_B		BIT(0)
++#define PWR_ISO			BIT(1)
++#define PWR_ON			BIT(2)
++#define PWR_ON_2ND		BIT(3)
++#define PWR_CLK_DIS		BIT(4)
++#define MFG_SRAM_PDN		BIT(8)
++#define MFG_SRAM_ACK		BIT(16)
++
++#define INFRA_TOPAXI_PROTECTEN	0x220
++#define INFRA_TOPAXI_PROTECTSTA1 0x228
++#define MFG_PROT		BIT(21)
++
++#define MFGCFG_CG_CON		0x0
++#define MFGCFG_CG_SET		0x4
++#define MFGCFG_CG_CLR		0x8
++#define MFGCFG_BG3D		BIT(0)
++#define MFGCFG_VENDOR_1C	0x1c
++
++#define TIMEOUT_US		10000
++
++struct mt6755_mfg {
++	struct device *dev;
++	void __iomem *spm, *infra, *mfgcfg;
++	struct generic_pm_domain pd;
++	struct clk_hw bg3d;
++};
++
++static int mtcmos_on(struct mt6755_mfg *m, u32 con, u32 sta)
++{
++	void __iomem *r = m->spm + con;
++	u32 v;
++	int ret;
++
++	writel(readl(r) | PWR_ON, r);
++	writel(readl(r) | PWR_ON_2ND, r);
++	ret = readl_poll_timeout_atomic(m->spm + SPM_PWR_STATUS, v, v & sta, 1, TIMEOUT_US);
++	if (!ret)
++		ret = readl_poll_timeout_atomic(m->spm + SPM_PWR_STATUS_2ND, v, v & sta, 1,
++						TIMEOUT_US);
++	if (ret)
++		return ret;
++	writel(readl(r) & ~PWR_CLK_DIS, r);
++	writel(readl(r) & ~PWR_ISO, r);
++	writel(readl(r) | PWR_RST_B, r);
++	return 0;
++}
++
++static int mtcmos_off(struct mt6755_mfg *m, u32 con, u32 sta)
++{
++	void __iomem *r = m->spm + con;
++	u32 v;
++	int ret;
++
++	writel(readl(r) | PWR_ISO, r);
++	writel(readl(r) | PWR_CLK_DIS, r);
++	writel(readl(r) & ~PWR_RST_B, r);
++	writel(readl(r) & ~PWR_ON, r);
++	writel(readl(r) & ~PWR_ON_2ND, r);
++	ret = readl_poll_timeout_atomic(m->spm + SPM_PWR_STATUS, v, !(v & sta), 1, TIMEOUT_US);
++	if (!ret)
++		ret = readl_poll_timeout_atomic(m->spm + SPM_PWR_STATUS_2ND, v, !(v & sta), 1,
++						TIMEOUT_US);
++	return ret;
++}
++
++static int mfg_power_on(struct generic_pm_domain *pd)
++{
++	struct mt6755_mfg *m = container_of(pd, struct mt6755_mfg, pd);
++	void __iomem *r = m->spm + SPM_MFG_PWR_CON;
++	u32 v;
++	int ret;
++
++	writel(SPM_PROJECT_KEY, m->spm + SPM_POWERON_CONFIG_EN);
++	ret = mtcmos_on(m, SPM_MFG_ASYNC_PWR_CON, MFG_ASYNC_STA);
++	if (!ret)
++		ret = mtcmos_on(m, SPM_MFG_PWR_CON, MFG_STA);
++	if (ret) {
++		dev_err(m->dev, "MTCMOS power-on timeout (status 0x%08x/0x%08x)\n",
++			readl(m->spm + SPM_PWR_STATUS), readl(m->spm + SPM_PWR_STATUS_2ND));
++		return ret;
++	}
++	writel(readl(r) & ~MFG_SRAM_PDN, r);
++	ret = readl_poll_timeout_atomic(r, v, !(v & MFG_SRAM_ACK), 1, TIMEOUT_US);
++	if (ret) {
++		dev_err(m->dev, "SRAM power-on timeout (con 0x%08x)\n", v);
++		return ret;
++	}
++	writel(readl(m->infra + INFRA_TOPAXI_PROTECTEN) & ~MFG_PROT,
++	       m->infra + INFRA_TOPAXI_PROTECTEN);
++	ret = readl_poll_timeout_atomic(m->infra + INFRA_TOPAXI_PROTECTSTA1, v, !(v & MFG_PROT), 1,
++					TIMEOUT_US);
++	if (ret)
++		dev_err(m->dev, "bus protect release timeout\n");
++	return ret;
++}
++
++static int mfg_power_off(struct generic_pm_domain *pd)
++{
++	struct mt6755_mfg *m = container_of(pd, struct mt6755_mfg, pd);
++	void __iomem *r = m->spm + SPM_MFG_PWR_CON;
++	u32 v;
++	int ret;
++
++	writel(SPM_PROJECT_KEY, m->spm + SPM_POWERON_CONFIG_EN);
++	writel(readl(m->infra + INFRA_TOPAXI_PROTECTEN) | MFG_PROT,
++	       m->infra + INFRA_TOPAXI_PROTECTEN);
++	ret = readl_poll_timeout_atomic(m->infra + INFRA_TOPAXI_PROTECTSTA1, v, v & MFG_PROT, 1,
++					TIMEOUT_US);
++	if (ret)
++		return ret;
++	writel(readl(r) | MFG_SRAM_PDN, r);
++	ret = readl_poll_timeout_atomic(r, v, v & MFG_SRAM_ACK, 1, TIMEOUT_US);
++	if (ret)
++		return ret;
++	ret = mtcmos_off(m, SPM_MFG_PWR_CON, MFG_STA);
++	if (!ret)
++		ret = mtcmos_off(m, SPM_MFG_ASYNC_PWR_CON, MFG_ASYNC_STA);
++	return ret;
++}
++
++static int bg3d_enable(struct clk_hw *hw)
++{
++	struct mt6755_mfg *m = container_of(hw, struct mt6755_mfg, bg3d);
++
++	writel(MFGCFG_BG3D, m->mfgcfg + MFGCFG_CG_CLR);
++	writel(0x7, m->mfgcfg + MFGCFG_VENDOR_1C);
++	return 0;
++}
++
++static void bg3d_disable(struct clk_hw *hw)
++{
++	struct mt6755_mfg *m = container_of(hw, struct mt6755_mfg, bg3d);
++
++	writel(MFGCFG_BG3D, m->mfgcfg + MFGCFG_CG_SET);
++}
++
++static int bg3d_is_enabled(struct clk_hw *hw)
++{
++	struct mt6755_mfg *m = container_of(hw, struct mt6755_mfg, bg3d);
++	u32 sta = readl(m->spm + SPM_PWR_STATUS);
++
++	/* MFGCFG reads are only valid with MFG powered */
++	if (!(sta & MFG_STA))
++		return 0;
++	return !(readl(m->mfgcfg + MFGCFG_CG_CON) & MFGCFG_BG3D);
++}
++
++static const struct clk_ops bg3d_ops = {
++	.enable = bg3d_enable,
++	.disable = bg3d_disable,
++	.is_enabled = bg3d_is_enabled,
++};
++
++static int mt6755_mfg_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct clk_parent_data parent = { .index = 0 };
++	struct clk_init_data init = {
++		.name = "mfg_bg3d", .ops = &bg3d_ops, .parent_data = &parent, .num_parents = 1,
++		.flags = CLK_IGNORE_UNUSED,
++	};
++	struct mt6755_mfg *m;
++	int ret;
++
++	m = devm_kzalloc(dev, sizeof(*m), GFP_KERNEL);
++	if (!m)
++		return -ENOMEM;
++	m->dev = dev;
++	/* SPM and INFRACFG_AO are shared with other users: map without claiming */
++	m->spm = devm_of_iomap(dev, dev->of_node, 0, NULL);
++	m->infra = devm_of_iomap(dev, dev->of_node, 1, NULL);
++	m->mfgcfg = devm_of_iomap(dev, dev->of_node, 2, NULL);
++	if (IS_ERR(m->spm) || IS_ERR(m->infra) || IS_ERR(m->mfgcfg))
++		return -ENOMEM;
++
++	m->bg3d.init = &init;
++	ret = devm_clk_hw_register(dev, &m->bg3d);
++	if (ret)
++		return ret;
++	ret = devm_of_clk_add_hw_provider(dev, of_clk_hw_simple_get, &m->bg3d);
++	if (ret)
++		return ret;
++
++	m->pd.name = "mfg";
++	m->pd.power_on = mfg_power_on;
++	m->pd.power_off = mfg_power_off;
++	ret = pm_genpd_init(&m->pd, NULL, !(readl(m->spm + SPM_PWR_STATUS) & MFG_STA));
++	if (ret)
++		return ret;
++	ret = of_genpd_add_provider_simple(dev->of_node, &m->pd);
++	if (ret) {
++		pm_genpd_remove(&m->pd);
++		return ret;
++	}
++	dev_info(dev, "MFG power domain and BG3D clock (status 0x%08x)\n",
++		 readl(m->spm + SPM_PWR_STATUS));
++	return 0;
++}
++
++static const struct of_device_id mt6755_mfg_match[] = {
++	{ .compatible = "mediatek,mt6755-mfg" },
++	{ }
++};
++
++static struct platform_driver mt6755_mfg_driver = {
++	.probe = mt6755_mfg_probe,
++	.driver = {
++		.name = "mt6755-mfg",
++		.of_match_table = mt6755_mfg_match,
++		.suppress_bind_attrs = true,
++	},
++};
++builtin_platform_driver(mt6755_mfg_driver);
+-- 
+2.47.3
+

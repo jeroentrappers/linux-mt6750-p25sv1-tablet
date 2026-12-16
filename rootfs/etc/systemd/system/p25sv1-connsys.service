@@ -1,0 +1,12 @@
+[Unit]
+Description=P25sv1 CONSYS (Wi-Fi/BT/GPS/FM) bring-up
+After=systemd-modules-load.service local-fs.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/p25sv1-connsys
+TimeoutStartSec=90
+
+[Install]
+WantedBy=multi-user.target

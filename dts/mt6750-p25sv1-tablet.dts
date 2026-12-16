@@ -153,6 +153,14 @@
 		clock-frequency = <124800000>;
 	};
 
+	/* mfg_sel as the preloader leaves it: MMPLL 2080 MHz / 4, ungated (boot OPP, no DVFS) */
+	mfg_sel_clk: mfg-sel-clk {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <520000000>;
+		clock-output-names = "mfg_sel";
+	};
+
 	clk26m_ref: clk26m-ref {
 		compatible = "fixed-clock";
 		#clock-cells = <0>;
@@ -493,6 +501,28 @@
 		clocks = <&clk26m_ref>;
 		clock-names = "wifi-dma";
 	};
+	/* GPU: SPM MFG_ASYNC + MFG power, MFGCFG BG3D gate (drivers/soc/mediatek/mt6755-mfg.c) */
+	mfg: power-controller@13000000 {
+		compatible = "mediatek,mt6755-mfg";
+		/* SPM, INFRACFG_AO, MFGCFG */
+		reg = <0 0x10006000 0 0x1000>, <0 0x10001000 0 0x1000>,
+		      <0 0x13000000 0 0x1000>;
+		clocks = <&mfg_sel_clk>;
+		#clock-cells = <0>;
+		#power-domain-cells = <0>;
+	};
+
+	gpu: gpu@13040000 {
+		compatible = "mediatek,mt6755-mali", "arm,mali-t860";
+		reg = <0 0x13040000 0 0x4000>;
+		interrupts = <GIC_SPI 218 IRQ_TYPE_LEVEL_LOW>,
+			     <GIC_SPI 217 IRQ_TYPE_LEVEL_LOW>,
+			     <GIC_SPI 216 IRQ_TYPE_LEVEL_LOW>;
+		interrupt-names = "job", "mmu", "gpu";
+		clocks = <&mfg>;
+		power-domains = <&mfg>;
+	};
+
 	thermal-zones {
 		cpu-thermal {
 			polling-delay-passive = <1000>;

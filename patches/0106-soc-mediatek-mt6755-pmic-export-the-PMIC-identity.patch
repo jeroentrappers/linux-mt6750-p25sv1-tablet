@@ -1,7 +1,7 @@
 From 32fc9f0bfcf248296dc7d1797e7c17499ede4411 Mon Sep 17 00:00:00 2001
 From: Jeroen Trappers <jeroen.trappers@gmail.com>
 Date: Wed, 16 Dec 2026 23:11:11 +0100
-Subject: [PATCH 106/107] soc: mediatek: mt6755-pmic: export the PMIC identity
+Subject: [PATCH 106/109] soc: mediatek: mt6755-pmic: export the PMIC identity
 
 mt6755_pmic_id() returns 6353 or 6351, so out-of-tree users (CONSYS LDO control) can pick the right register set: the MT6353 LDO addresses are other rails on the MT6351.
 ---

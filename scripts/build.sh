@@ -108,6 +108,8 @@ if [ ! -f $OUT/.config ] || [ "${1:-all}" = config ]; then
   $C -m MSA311
   # Betterlife touchscreen (new driver, drivers/input/touchscreen/betterlife_ts.c)
   $C -m TOUCHSCREEN_BETTERLIFE
+  # GPU: Mali-T860 through Panfrost (power/clock glue in mt6755-mfg.c)
+  $C -e DRM -m DRM_PANFROST
   $M olddefconfig
 fi
 [ "${1:-all}" = config ] && exit 0

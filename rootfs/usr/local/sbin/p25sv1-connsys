@@ -1,0 +1,30 @@
+#!/bin/sh
+# CONSYS (MT6755 combo: Wi-Fi, BT, GPS, FM) bring-up: modules, device nodes, resident WMT
+# launcher (patch download + handshake), then Wi-Fi function-on (wlan0).
+# Firmware/NVRAM: copied from stock Android on the device (scripts/push-connsys-fw.sh).
+set -u
+log() { echo "p25sv1-connsys: $*"; }
+for m in mtk_btif_drv mtk_stp_wmt_soc mtk_stp_bt_soc mtk_wmt_wifi_soc cfg80211; do
+	modprobe $m || { log "modprobe $m failed"; exit 1; }
+done
+[ -c /dev/stpwmt ] || mknod /dev/stpwmt c 190 0
+[ -c /dev/stpbt ] || mknod /dev/stpbt c 192 0
+[ -c /dev/wmtWifi ] || mknod /dev/wmtWifi c 155 0
+if ! pidof mtk_stp_launcher >/dev/null; then
+	/usr/local/sbin/mtk_stp_launcher -m 3 -p /system/etc/firmware/ > /run/stp-launcher.log 2>&1 &
+fi
+# the launcher signals readiness through the WMT driver; wait for the patch download
+for i in $(seq 1 30); do
+	grep -q "mtk_wcn_stp_is_ready\|launcher.*done\|wmt_launcher_done" /run/stp-launcher.log 2>/dev/null && break
+	[ -e /proc/driver/wmt_dbg ] && [ $i -ge 5 ] && break
+	sleep 1
+done
+log "launcher: $(head -3 /run/stp-launcher.log | tr '\n' ' ')"
+modprobe wlan_gen2 || { log "modprobe wlan_gen2 failed"; exit 1; }
+echo 1 > /dev/wmtWifi || { log "wifi func-on failed"; exit 1; }
+for i in $(seq 1 20); do
+	[ -d /sys/class/net/wlan0 ] && { log "wlan0 up, $(cat /sys/class/net/wlan0/address)"; exit 0; }
+	sleep 1
+done
+log "wlan0 did not appear"
+exit 1

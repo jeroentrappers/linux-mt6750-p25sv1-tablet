@@ -13,7 +13,7 @@ cp /vendor/firmware/ROMv2_lm_patch_1_0_hdr.bin /vendor/firmware/ROMv2_lm_patch_1
    /vendor/firmware/WMT_SOC.cfg \$R/system/etc/firmware/
 cp /vendor/firmware/WIFI_RAM_CODE_6755 /vendor/firmware/mt6627_fm_v1_patch.bin \
    /vendor/firmware/mt6627_fm_v1_coeff.bin \$R/usr/lib/firmware/
-cp /mnt/vendor/nvdata/APCFG/APRDEB/WIFI /mnt/vendor/nvdata/APCFG/APRDEB/BT_Addr \$R/etc/firmware/nvram/
+cp /mnt/vendor/nvdata/APCFG/APRDEB/WIFI /mnt/vendor/nvdata/APCFG/APRDEB/BT_Addr /mnt/vendor/nvdata/APCFG/APRDEB/WIFI_CUSTOM \$R/etc/firmware/nvram/
 chmod 600 \$R/etc/firmware/nvram/*
 sync
 ls -l \$R/system/etc/firmware \$R/usr/lib/firmware \$R/etc/firmware/nvram | wc -l
