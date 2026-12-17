@@ -12,7 +12,12 @@ S=work/s.sh
 if [ -z "${NOMODULES:-}" ] && [ -d work/out/modules/lib/modules ]; then
   KVER=$(ls work/out/modules/lib/modules)
   tar -C work/out/modules/lib/modules --owner=0 --group=0 -czf - $KVER | \
-    $S "rm -rf /usr/lib/modules/$KVER.new && mkdir -p /usr/lib/modules/$KVER.new && tar -xzf - -C /usr/lib/modules/$KVER.new --strip-components=1 && rm -rf /usr/lib/modules/$KVER && mv /usr/lib/modules/$KVER.new /usr/lib/modules/$KVER && depmod $KVER"
+    $S "set -e; R=\$(uname -r); [ $KVER != \$R ] || { echo 'refusing to replace the running kernel modules'; exit 1; }
+      rm -rf /usr/lib/modules/$KVER; tar -xzf - -C /usr/lib/modules; depmod $KVER
+      # keep the running release, the new one and the GOOD fallback; drop other -bN builds
+      keep=\"$KVER \$R $(basename "$(cat work/release/GOOD.kver 2>/dev/null || true)")\"
+      for d in /usr/lib/modules/*-mt6750-b*; do case \" \$keep \" in *\" \$(basename \$d) \"*) ;; *) rm -rf \$d;; esac; done
+      sync"
   echo "modules $KVER installed"
 fi
 $S 'cat > /tmp/new.img' < "$IMG"
@@ -32,7 +37,7 @@ for i in $(seq 1 ${SSH_WAIT:-40}); do
     echo "up: $($S 'uname -r; uptime -p' | tr '\n' ' ')"
     # booted: the fallback must not fire on a later reboot; re-arm a plain catcher
     pkill -f "[m]tk-session.py meta" 2>/dev/null || true; pkill -f "[c]atch-boot.sh deploy" 2>/dev/null || true
-    echo "$IMG" > work/release/GOOD
+    echo "$IMG" > work/release/GOOD; $S uname -r > work/release/GOOD.kver
     (CATCH_TARGET=recovery scripts/catch-boot.sh guard-$(date +%H%M%S) > work/catch/guard-last.out 2>&1 &)
     exit 0
   fi

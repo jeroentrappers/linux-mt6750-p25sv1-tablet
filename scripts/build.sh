@@ -15,7 +15,11 @@ KD=$SRC/arch/arm64/boot/dts/mediatek
 cp dts/mt6750-p25sv1-tablet.dts dts/mt6750-p25sv1-overlay-sink.dtsi $KD/
 grep -q mt6750-p25sv1-tablet.dtb $KD/Makefile || printf 'dtb-$(CONFIG_ARCH_MEDIATEK) += mt6750-p25sv1-tablet.dtb\nDTC_FLAGS_mt6750-p25sv1-tablet := -@\n' >> $KD/Makefile
 export ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu-
-M="make -C $SRC O=$OUT -j$(nproc) LOCALVERSION="
+# every build gets its own release (7.3.1-mt6750-bN) and so its own module directory: installing
+# a new build never replaces the modules of the kernel that is running
+mkdir -p $OUT; BN=$(( $(cat $OUT/.p25sv1-build 2>/dev/null || echo 0) + 1 ))
+[ "${1:-}" = config ] || echo $BN > $OUT/.p25sv1-build
+M="make -C $SRC O=$OUT -j$(nproc) LOCALVERSION=-b$BN"
 # stable release name (7.3.1-mt6750): modules in /lib/modules and the connsys .ko keep working across commits
 mkdir -p $OUT
 

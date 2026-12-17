@@ -49,7 +49,7 @@ The long-term plan, phase by phase, is in [docs/ROADMAP.md](docs/ROADMAP.md).
 | Unattended test loop | Done: [scripts/deploy.sh](scripts/deploy.sh) installs from Debian; a failed boot is caught at the preloader and lk fastboot restores the last good image |
 | MT6351 PMIC: RTC, power key, battery voltage/temperature, charger detect | Done (temperature not calibrated yet) |
 | I2C buses, MSA311 accelerometer, backlight (DISP_PWM) | Done |
-| Touchscreen (new Betterlife BLT7xx6 driver) | Probes; touch events not verified yet |
+| Touchscreen (new Betterlife BLT7xx6 driver) | Done: multi-touch events over the full 800×1280 panel |
 | GPU: Mali-T860 MP2 with Panfrost (MFG power domain + clock glue) | Done: Mesa OpenGL ES 3.1 / OpenGL 3.1 (fixed 520 MHz, no DVFS yet) |
 | Wi-Fi (CONSYS, MT6351 LDO port): connects at boot, DHCP, internet | Done |
 | Bluetooth (CONSYS, VHCI bridge, BlueZ) | Done (scan works) |
