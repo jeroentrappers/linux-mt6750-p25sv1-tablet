@@ -1,0 +1,147 @@
+From 6685545f5250fd4a4dfc78e2c775b6b29b406b75 Mon Sep 17 00:00:00 2001
+From: Jeroen Trappers <jeroen.trappers@gmail.com>
+Date: Thu, 17 Dec 2026 10:41:21 +0100
+Subject: [PATCH 117/121] soc: mediatek: mt6755-pmic: boot back here after a
+ watchdog reset
+
+A watchdog reset is a full PMIC power cycle; with a charger connected the preloader took it for a charger plug-in and lk started power-off charging, which only the power key leaves. Pre-set the reboot (BYPASS_PWR) and boot-recovery flags in RTC_PDN1 at boot, so a reset after a hang boots straight back. Verified with a SysRq panic: back in Debian in 80 s, unattended.
+---
+ drivers/soc/mediatek/mt6755-pmic.c | 104 +++++++++++++++++++++++++++++
+ 1 file changed, 104 insertions(+)
+
+diff --git a/drivers/soc/mediatek/mt6755-pmic.c b/drivers/soc/mediatek/mt6755-pmic.c
+index e44d8176a..a3eaa44ed 100644
+--- a/drivers/soc/mediatek/mt6755-pmic.c
++++ b/drivers/soc/mediatek/mt6755-pmic.c
+@@ -54,6 +54,8 @@
+ #include <linux/power_supply.h>
+ #include <linux/printk.h>
+ #include <linux/reboot.h>
++#include <linux/of_platform.h>
++#include <linux/regmap.h>
+ #include <linux/rtc.h>
+ #include <linux/sysfs.h>
+ #include <linux/workqueue.h>
+@@ -1148,6 +1150,38 @@ static ssize_t boot_recovery_store(struct kobject *k, struct kobj_attribute *a,
+ }
+ static struct kobj_attribute boot_recovery_attr = __ATTR_RW(boot_recovery);
+ 
++/*
++ * Hang recovery. A watchdog reset on this board is a full PMIC power cycle; with a charger on the
++ * USB port the preloader takes the unannounced power-on for "charger plugged in" and lk starts
++ * power-off charging, which only the power key leaves. Pre-setting at boot what a clean reboot sets
++ * (BYPASS_PWR: "this is a reboot") plus the boot-recovery flag makes any later watchdog reset after
++ * a hang boot straight back into this system. Write 0 to boot_recovery before a reboot to boot
++ * Android once.
++ */
++static bool hang_recovery = true;
++module_param(hang_recovery, bool, 0644);
++MODULE_PARM_DESC(hang_recovery, "pre-arm RTC reboot flags so a watchdog reset boots back here");
++
++static void mt6755_arm_hang_recovery(void)
++{
++	u16 v;
++
++	if (!hang_recovery)
++		return;
++	mutex_lock(&rtc_lock);
++	mt6755_pmic_write(RTC_PROT, 0x586a);
++	rtc_trigger();
++	mt6755_pmic_write(RTC_PROT, 0x9136);
++	rtc_trigger();
++	if (!mt6755_pmic_read(RTC_PDN1, &v)) {
++		mt6755_pmic_write(RTC_PDN1, v | RTC_PDN1_BYPASS_PWR | RTC_PDN1_FAC_RESET);
++		rtc_trigger();
++		pr_info("mt6755-pmic: hang recovery armed (RTC_PDN1 0x%04x)\n",
++			v | RTC_PDN1_BYPASS_PWR | RTC_PDN1_FAC_RESET);
++	}
++	mutex_unlock(&rtc_lock);
++}
++
+ /* runs with IRQs off on one CPU: no mutex, no sleeping */
+ static void rtc_trigger_atomic(void)
+ {
+@@ -1534,6 +1568,7 @@ static int __init mt6755_battery_init(void)
+ 						    mt6755_power_off, NULL)))
+ 			pr_warn("mt6755-pmic: power-off handler failed\n");
+ 		mt6755_rtc_cancel_reboot_alarm();
++		mt6755_arm_hang_recovery();
+ 		if (IS_ERR(register_sys_off_handler(SYS_OFF_MODE_RESTART_PREPARE, SYS_OFF_PRIO_DEFAULT,
+ 						    mt6755_restart_prepare, NULL)))
+ 			pr_warn("mt6755-pmic: restart-prepare handler failed\n");
+@@ -1560,3 +1595,72 @@ static int __init mt6755_battery_init(void)
+ 	return 0;
+ }
+ device_initcall(mt6755_battery_init);
++
++/*
++ * Regmap bridge: lets regmap-based PMIC function drivers (the upstream MT6351 audio codec) reach
++ * the PMIC through the locked accessors above. Probed from a DT node; its children are populated
++ * with this device as their parent, so dev_get_regmap(parent) finds the map. Updates go through
++ * mt6755_pmic_rmw() so they are atomic against our own read-modify-writes.
++ */
++static int pmic_bridge_read(void *ctx, unsigned int reg, unsigned int *val)
++{
++	u16 v;
++	int ret = mt6755_pmic_read(reg, &v);
++
++	if (!ret)
++		*val = v;
++	return ret;
++}
++
++static int pmic_bridge_write(void *ctx, unsigned int reg, unsigned int val)
++{
++	return mt6755_pmic_write(reg, val);
++}
++
++static int pmic_bridge_update_bits(void *ctx, unsigned int reg, unsigned int mask,
++				   unsigned int val)
++{
++	return mt6755_pmic_rmw(reg, mask, 0, val);
++}
++
++static const struct regmap_config pmic_bridge_regmap = {
++	.name = "mt6351",
++	.reg_bits = 16,
++	.val_bits = 16,
++	.reg_stride = 2,
++	.max_register = 0x20a0,
++	.reg_read = pmic_bridge_read,
++	.reg_write = pmic_bridge_write,
++	.reg_update_bits = pmic_bridge_update_bits,
++	.cache_type = REGCACHE_NONE,
++	.disable_locking = true,
++};
++
++static int mt6755_pmic_bridge_probe(struct platform_device *pdev)
++{
++	struct regmap *map;
++
++	if (!pwrap)
++		return -EPROBE_DEFER;
++	if (pmic_is_mt6353)
++		return dev_err_probe(&pdev->dev, -ENODEV, "PMIC is an MT6353, not an MT6351\n");
++	map = devm_regmap_init(&pdev->dev, NULL, NULL, &pmic_bridge_regmap);
++	if (IS_ERR(map))
++		return PTR_ERR(map);
++	return devm_of_platform_populate(&pdev->dev);
++}
++
++static const struct of_device_id mt6755_pmic_bridge_match[] = {
++	{ .compatible = "mediatek,mt6351-p25sv1" },
++	{ }
++};
++
++static struct platform_driver mt6755_pmic_bridge_driver = {
++	.probe = mt6755_pmic_bridge_probe,
++	.driver = {
++		.name = "mt6755-pmic-bridge",
++		.of_match_table = mt6755_pmic_bridge_match,
++		.suppress_bind_attrs = true,
++	},
++};
++builtin_platform_driver(mt6755_pmic_bridge_driver);
+-- 
+2.47.3
+

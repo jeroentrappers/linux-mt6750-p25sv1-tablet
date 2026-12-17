@@ -1,7 +1,7 @@
 From da49f39b72af763322356c7bb38d26f23ddf5819 Mon Sep 17 00:00:00 2001
 From: Jeroen Trappers <jeroen.trappers@gmail.com>
 Date: Thu, 17 Dec 2026 09:46:11 +0100
-Subject: [PATCH 114/116] iio: accel: msa311: add mount-matrix support
+Subject: [PATCH 114/121] iio: accel: msa311: add mount-matrix support
 
 Read the optional mount-matrix property and expose it as in_mount_matrix, so userspace (iio-sensor-proxy) can map the chip axes to the device frame.
 ---

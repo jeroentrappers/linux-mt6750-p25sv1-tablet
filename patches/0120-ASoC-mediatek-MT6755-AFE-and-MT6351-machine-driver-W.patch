@@ -1,0 +1,946 @@
+From 08f0d555482fcfc1e20cfd254fe2855b9b6ca0c5 Mon Sep 17 00:00:00 2001
+From: Jeroen Trappers <jeroen.trappers@gmail.com>
+Date: Thu, 17 Dec 2026 10:57:04 +0100
+Subject: [PATCH 120/121] ASoC: mediatek: MT6755 AFE and MT6351 machine driver
+ (WIP)
+
+DL1/DL2/VUL memifs, IRQ1/2/7, ADDA BE with the MT6755 uplink setup and the packed interconnect; machine driver with the aw8738 speaker amp and GPIO jack. The card registers and the AUDIO domain comes up, but starting DL1 playback through ALSA hard-hangs the SoC, while the same register sequence replayed by hand (scripts/afe-regtest.sh) plays and interrupts normally. Not yet bisected; see docs/chips/mt6755-audio.md.
+---
+ sound/soc/mediatek/Kconfig                 |  16 +
+ sound/soc/mediatek/Makefile                |   1 +
+ sound/soc/mediatek/mt6755/Makefile         |   4 +
+ sound/soc/mediatek/mt6755/mt6755-afe-pcm.c | 674 +++++++++++++++++++++
+ sound/soc/mediatek/mt6755/mt6755-mt6351.c  | 190 ++++++
+ 5 files changed, 885 insertions(+)
+ create mode 100644 sound/soc/mediatek/mt6755/Makefile
+ create mode 100644 sound/soc/mediatek/mt6755/mt6755-afe-pcm.c
+ create mode 100644 sound/soc/mediatek/mt6755/mt6755-mt6351.c
+
+diff --git a/sound/soc/mediatek/Kconfig b/sound/soc/mediatek/Kconfig
+index 224746e76..792157612 100644
+--- a/sound/soc/mediatek/Kconfig
++++ b/sound/soc/mediatek/Kconfig
+@@ -46,6 +46,22 @@ config SND_SOC_MT2701_WM8960
+ 	  Select Y if you have such device.
+ 	  If unsure select "N".
+ 
++config SND_SOC_MT6755
++	tristate "ASoC support for MediaTek MT6755/MT6750 chip"
++	depends on ARCH_MEDIATEK || COMPILE_TEST
++	select SND_SOC_MEDIATEK
++	help
++	  This adds the ASoC AFE driver for MediaTek MT6755/MT6750 (Helio P10/P20 family) boards.
++
++config SND_SOC_MT6755_MT6351
++	tristate "ASoC audio driver for MT6755 with the MT6351 codec"
++	depends on SND_SOC_MT6755 && ARCH_MEDIATEK
++	select SND_SOC_MT6351
++	select SND_SOC_AW8738
++	help
++	  Machine driver for MT6755/MT6750 boards with the MT6351 PMIC codec reached through the
++	  mt6755-pmic regmap bridge, such as the P25sv1 tablet.
++
+ config SND_SOC_MT6797
+ 	tristate "ASoC support for Mediatek MT6797 chip"
+ 	depends on ARCH_MEDIATEK
+diff --git a/sound/soc/mediatek/Makefile b/sound/soc/mediatek/Makefile
+index a6815a3c5..4ef3592d3 100644
+--- a/sound/soc/mediatek/Makefile
++++ b/sound/soc/mediatek/Makefile
+@@ -1,6 +1,7 @@
+ # SPDX-License-Identifier: GPL-2.0
+ obj-$(CONFIG_SND_SOC_MEDIATEK) += common/
+ obj-$(CONFIG_SND_SOC_MT2701) += mt2701/
++obj-$(CONFIG_SND_SOC_MT6755) += mt6755/
+ obj-$(CONFIG_SND_SOC_MT6797) += mt6797/
+ obj-$(CONFIG_SND_SOC_MT7986) += mt7986/
+ obj-$(CONFIG_SND_SOC_MT8173) += mt8173/
+diff --git a/sound/soc/mediatek/mt6755/Makefile b/sound/soc/mediatek/mt6755/Makefile
+new file mode 100644
+index 000000000..71efd7279
+--- /dev/null
++++ b/sound/soc/mediatek/mt6755/Makefile
+@@ -0,0 +1,4 @@
++# SPDX-License-Identifier: GPL-2.0
++obj-$(CONFIG_SND_SOC_MT6755) += snd-soc-mt6755-afe.o
++snd-soc-mt6755-afe-y := mt6755-afe-pcm.o
++obj-$(CONFIG_SND_SOC_MT6755_MT6351) += mt6755-mt6351.o
+diff --git a/sound/soc/mediatek/mt6755/mt6755-afe-pcm.c b/sound/soc/mediatek/mt6755/mt6755-afe-pcm.c
+new file mode 100644
+index 000000000..9a3b23ac5
+--- /dev/null
++++ b/sound/soc/mediatek/mt6755/mt6755-afe-pcm.c
+@@ -0,0 +1,674 @@
++// SPDX-License-Identifier: GPL-2.0
++//
++// MediaTek MT6755/MT6750 ALSA SoC AFE platform driver.
++//
++// Derived from the MT6797 driver (KaiChieh Chuang, MediaTek). Differences on MT6755:
++//  - the interconnect is packed MT8173-style (one register per output group, not per output),
++//  - no DL3, no IRQ3/4 counters of their own, no MEMIF_HD_MODE/HDALIGN registers: the memif
++//    fetch format lives in AFE_MEMIF_PBUF_SIZE, two bits per memif,
++//  - the ADDA uplink has no 260 kHz ANC/CIC path: rate in UL_SRC_CON0 [18:17] and [20:19],
++//    NEWIF_CFG1 [11:10].
++// Only what the P25sv1 tablet needs for now: DL1/DL2 playback and VUL capture through the ADDA
++// interface to the MT6351. Clocks: lk leaves the INFRA audio gates open and the audio muxes on
++// clk26m/syspll1_d4; this driver handles AUDIO_TOP_CON0 and relies on its power domain.
++
++#include <linux/delay.h>
++#include <linux/dma-mapping.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++#include <linux/pm_runtime.h>
++#include <linux/regmap.h>
++#include <sound/soc.h>
++
++#include "../common/mtk-afe-fe-dai.h"
++#include "../common/mtk-afe-platform-driver.h"
++#include "../common/mtk-base-afe.h"
++#include "../common/mtk-dai-adda-common.h"
++
++#define AUDIO_TOP_CON0		0x000
++#define  PDN_AFE		2
++#define  APB3_SEL		14
++#define  PDN_ADC		24
++#define  PDN_DAC		25
++#define  PDN_DAC_PREDIS		26
++#define AFE_DAC_CON0		0x010
++#define  AFE_ON			0
++#define  AFE_ON_RETM		BIT(27)
++#define AFE_DAC_CON1		0x014
++#define AFE_CONN1		0x024
++#define AFE_CONN2		0x028
++#define AFE_CONN3		0x02c
++#define AFE_DL1_BASE		0x040
++#define AFE_DL1_CUR		0x044
++#define AFE_DL1_END		0x048
++#define AFE_DL2_BASE		0x050
++#define AFE_DL2_CUR		0x054
++#define AFE_DL2_END		0x058
++#define AFE_CONN_24BIT		0x06c
++#define AFE_VUL_BASE		0x080
++#define AFE_VUL_END		0x088
++#define AFE_VUL_CUR		0x08c
++#define AFE_ADDA_DL_SRC2_CON0	0x108
++#define AFE_ADDA_DL_SRC2_CON1	0x10c
++#define AFE_ADDA_UL_SRC_CON0	0x114
++#define AFE_ADDA_TOP_CON0	0x120
++#define AFE_ADDA_UL_DL_CON0	0x124
++#define AFE_ADDA_NEWIF_CFG0	0x138
++#define AFE_ADDA_NEWIF_CFG1	0x13c
++#define AFE_ADDA_PREDIS_CON0	0x260
++#define AFE_ADDA_PREDIS_CON1	0x264
++#define AFE_IRQ_MCU_CON		0x3a0
++#define AFE_IRQ_MCU_STATUS	0x3a4
++#define AFE_IRQ_MCU_CLR		0x3a8
++#define AFE_IRQ_MCU_CNT1	0x3ac
++#define AFE_IRQ_MCU_CNT2	0x3b0
++#define AFE_IRQ_MCU_EN		0x3b4
++#define AFE_MEMIF_PBUF_SIZE	0x3d8
++#define AFE_IRQ_MCU_CNT7	0x3dc
++#define AFE_MAX_REGISTER	0x7d8
++
++#define AFE_IRQ_STATUS_BITS	0x5f
++
++/* interconnect: inputs I03/I04 ADDA UL, I05/I06 DL1, I07/I08 DL2; outputs O03/O04 ADDA DL,
++ * O09/O10 VUL. Packed registers and bits from the vendor conn.c tables (= MT8173). */
++#define CONN_I05_O03		21	/* AFE_CONN1 */
++#define CONN_I07_O03		23	/* AFE_CONN1 */
++#define CONN_I05_O04		5	/* AFE_CONN2 */
++#define CONN_I06_O04		6	/* AFE_CONN2 */
++#define CONN_I08_O04		8	/* AFE_CONN2 */
++#define CONN_I03_O09		0	/* AFE_CONN3 */
++#define CONN_I04_O10		3	/* AFE_CONN3 */
++
++enum {
++	MT6755_MEMIF_DL1,
++	MT6755_MEMIF_DL2,
++	MT6755_MEMIF_VUL,
++	MT6755_MEMIF_NUM,
++	MT6755_DAI_ADDA = MT6755_MEMIF_NUM,
++	MT6755_DAI_NUM,
++};
++
++enum {
++	MT6755_IRQ_1,
++	MT6755_IRQ_2,
++	MT6755_IRQ_7,
++	MT6755_IRQ_NUM,
++};
++
++/* ---------------- rates ---------------- */
++
++static unsigned int mt6755_rate_transform(struct device *dev, unsigned int rate)
++{
++	switch (rate) {
++	case 8000: return 0;
++	case 11025: return 1;
++	case 12000: return 2;
++	case 16000: return 4;
++	case 22050: return 5;
++	case 24000: return 6;
++	case 32000: return 8;
++	case 44100: return 9;
++	case 48000: return 10;
++	case 88200: return 11;
++	case 96000: return 12;
++	case 176400: return 13;
++	case 192000: return 14;
++	default:
++		dev_warn(dev, "rate %u invalid, using 48000\n", rate);
++		return 10;
++	}
++}
++
++static int mt6755_memif_fs(struct snd_pcm_substream *substream, unsigned int rate)
++{
++	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
++	struct snd_soc_component *component = snd_soc_rtdcom_lookup(rtd, AFE_PCM_NAME);
++	struct mtk_base_afe *afe = snd_soc_component_get_drvdata(component);
++
++	return mt6755_rate_transform(afe->dev, rate);
++}
++
++static const struct snd_pcm_hardware mt6755_afe_hardware = {
++	.info = SNDRV_PCM_INFO_MMAP | SNDRV_PCM_INFO_INTERLEAVED | SNDRV_PCM_INFO_MMAP_VALID,
++	.formats = SNDRV_PCM_FMTBIT_S16_LE | SNDRV_PCM_FMTBIT_S24_LE,
++	.period_bytes_min = 256,
++	.period_bytes_max = 4 * 48 * 1024,
++	.periods_min = 2,
++	.periods_max = 256,
++	.buffer_bytes_max = 8 * 48 * 1024,
++	.fifo_size = 0,
++};
++
++#define MT6755_PCM_RATES	(SNDRV_PCM_RATE_8000_48000 | SNDRV_PCM_RATE_88200 | \
++				 SNDRV_PCM_RATE_96000 | SNDRV_PCM_RATE_176400 | \
++				 SNDRV_PCM_RATE_192000)
++/* S24_LE: PBUF_SIZE fetch format 1 = 24-bit data in the LSBs of a 32-bit word */
++#define MT6755_PCM_FORMATS	(SNDRV_PCM_FMTBIT_S16_LE | SNDRV_PCM_FMTBIT_S24_LE)
++
++/* ---------------- memif FE DAIs ---------------- */
++
++static struct snd_soc_dai_driver mt6755_memif_dai_driver[] = {
++	{
++		.name = "DL1",
++		.id = MT6755_MEMIF_DL1,
++		.playback = {
++			.stream_name = "DL1",
++			.channels_min = 1,
++			.channels_max = 2,
++			.rates = MT6755_PCM_RATES,
++			.formats = MT6755_PCM_FORMATS,
++		},
++		.ops = &mtk_afe_fe_ops,
++	},
++	{
++		.name = "DL2",
++		.id = MT6755_MEMIF_DL2,
++		.playback = {
++			.stream_name = "DL2",
++			.channels_min = 1,
++			.channels_max = 2,
++			.rates = MT6755_PCM_RATES,
++			.formats = MT6755_PCM_FORMATS,
++		},
++		.ops = &mtk_afe_fe_ops,
++	},
++	{
++		.name = "UL1",
++		.id = MT6755_MEMIF_VUL,
++		.capture = {
++			.stream_name = "UL1",
++			.channels_min = 1,
++			.channels_max = 2,
++			.rates = SNDRV_PCM_RATE_8000 | SNDRV_PCM_RATE_16000 |
++				 SNDRV_PCM_RATE_32000 | SNDRV_PCM_RATE_48000,
++			.formats = MT6755_PCM_FORMATS,
++		},
++		.ops = &mtk_afe_fe_ops,
++	},
++};
++
++static const struct snd_kcontrol_new memif_ul1_ch1_mix[] = {
++	SOC_DAPM_SINGLE_AUTODISABLE("ADDA_UL_CH1", AFE_CONN3, CONN_I03_O09, 1, 0),
++};
++
++static const struct snd_kcontrol_new memif_ul1_ch2_mix[] = {
++	SOC_DAPM_SINGLE_AUTODISABLE("ADDA_UL_CH2", AFE_CONN3, CONN_I04_O10, 1, 0),
++};
++
++static const struct snd_soc_dapm_widget mt6755_memif_widgets[] = {
++	SND_SOC_DAPM_MIXER("UL1_CH1", SND_SOC_NOPM, 0, 0,
++			   memif_ul1_ch1_mix, ARRAY_SIZE(memif_ul1_ch1_mix)),
++	SND_SOC_DAPM_MIXER("UL1_CH2", SND_SOC_NOPM, 0, 0,
++			   memif_ul1_ch2_mix, ARRAY_SIZE(memif_ul1_ch2_mix)),
++};
++
++static const struct snd_soc_dapm_route mt6755_memif_routes[] = {
++	{"UL1", NULL, "UL1_CH1"},
++	{"UL1", NULL, "UL1_CH2"},
++	{"UL1_CH1", "ADDA_UL_CH1", "ADDA Capture"},
++	{"UL1_CH2", "ADDA_UL_CH2", "ADDA Capture"},
++};
++
++static const struct mtk_base_memif_data memif_data[MT6755_MEMIF_NUM] = {
++	[MT6755_MEMIF_DL1] = {
++		.name = "DL1",
++		.id = MT6755_MEMIF_DL1,
++		.reg_ofs_base = AFE_DL1_BASE,
++		.reg_ofs_cur = AFE_DL1_CUR,
++		.reg_ofs_end = AFE_DL1_END,
++		.fs_reg = AFE_DAC_CON1,
++		.fs_shift = 0,
++		.fs_maskbit = 0xf,
++		.mono_reg = AFE_DAC_CON1,
++		.mono_shift = 21,
++		.enable_reg = AFE_DAC_CON0,
++		.enable_shift = 1,
++		.hd_reg = AFE_MEMIF_PBUF_SIZE,
++		.hd_shift = 16,
++		.hd_align_reg = -1,
++		.agent_disable_reg = -1,
++		.msb_reg = -1,
++		.msb_end_reg = -1,
++		.ch_num_reg = -1,
++		.quad_ch_reg = -1,
++		.int_odd_flag_reg = -1,
++	},
++	[MT6755_MEMIF_DL2] = {
++		.name = "DL2",
++		.id = MT6755_MEMIF_DL2,
++		.reg_ofs_base = AFE_DL2_BASE,
++		.reg_ofs_cur = AFE_DL2_CUR,
++		.reg_ofs_end = AFE_DL2_END,
++		.fs_reg = AFE_DAC_CON1,
++		.fs_shift = 4,
++		.fs_maskbit = 0xf,
++		.mono_reg = AFE_DAC_CON1,
++		.mono_shift = 22,
++		.enable_reg = AFE_DAC_CON0,
++		.enable_shift = 2,
++		.hd_reg = AFE_MEMIF_PBUF_SIZE,
++		.hd_shift = 18,
++		.hd_align_reg = -1,
++		.agent_disable_reg = -1,
++		.msb_reg = -1,
++		.msb_end_reg = -1,
++		.ch_num_reg = -1,
++		.quad_ch_reg = -1,
++		.int_odd_flag_reg = -1,
++	},
++	[MT6755_MEMIF_VUL] = {
++		.name = "VUL",
++		.id = MT6755_MEMIF_VUL,
++		.reg_ofs_base = AFE_VUL_BASE,
++		.reg_ofs_cur = AFE_VUL_CUR,
++		.reg_ofs_end = AFE_VUL_END,
++		.fs_reg = AFE_DAC_CON1,
++		.fs_shift = 16,
++		.fs_maskbit = 0xf,
++		.mono_reg = AFE_DAC_CON1,
++		.mono_shift = 27,
++		.enable_reg = AFE_DAC_CON0,
++		.enable_shift = 3,
++		.hd_reg = AFE_MEMIF_PBUF_SIZE,
++		.hd_shift = 22,
++		.hd_align_reg = -1,
++		.agent_disable_reg = -1,
++		.msb_reg = -1,
++		.msb_end_reg = -1,
++		.ch_num_reg = -1,
++		.quad_ch_reg = -1,
++		.int_odd_flag_reg = -1,
++	},
++};
++
++static const struct mtk_base_irq_data irq_data[MT6755_IRQ_NUM] = {
++	[MT6755_IRQ_1] = {
++		.id = MT6755_IRQ_1,
++		.irq_cnt_reg = AFE_IRQ_MCU_CNT1,
++		.irq_cnt_shift = 0,
++		.irq_cnt_maskbit = 0x3ffff,	/* [31:20] is IRQ3's counter */
++		.irq_fs_reg = AFE_IRQ_MCU_CON,
++		.irq_fs_shift = 4,
++		.irq_fs_maskbit = 0xf,
++		.irq_en_reg = AFE_IRQ_MCU_CON,
++		.irq_en_shift = 0,
++		.irq_clr_reg = AFE_IRQ_MCU_CLR,
++		.irq_clr_shift = 0,
++	},
++	[MT6755_IRQ_2] = {
++		.id = MT6755_IRQ_2,
++		.irq_cnt_reg = AFE_IRQ_MCU_CNT2,
++		.irq_cnt_shift = 0,
++		.irq_cnt_maskbit = 0x3ffff,
++		.irq_fs_reg = AFE_IRQ_MCU_CON,
++		.irq_fs_shift = 8,
++		.irq_fs_maskbit = 0xf,
++		.irq_en_reg = AFE_IRQ_MCU_CON,
++		.irq_en_shift = 1,
++		.irq_clr_reg = AFE_IRQ_MCU_CLR,
++		.irq_clr_shift = 1,
++	},
++	[MT6755_IRQ_7] = {
++		.id = MT6755_IRQ_7,
++		.irq_cnt_reg = AFE_IRQ_MCU_CNT7,
++		.irq_cnt_shift = 0,
++		.irq_cnt_maskbit = 0x3ffff,
++		.irq_fs_reg = AFE_IRQ_MCU_CON,
++		.irq_fs_shift = 24,
++		.irq_fs_maskbit = 0xf,
++		.irq_en_reg = AFE_IRQ_MCU_CON,
++		.irq_en_shift = 14,
++		.irq_clr_reg = AFE_IRQ_MCU_CLR,
++		.irq_clr_shift = 6,
++	},
++};
++
++/* ---------------- ADDA BE DAI ---------------- */
++
++static const struct snd_kcontrol_new adda_dl_ch1_mix[] = {
++	SOC_DAPM_SINGLE_AUTODISABLE("DL1_CH1", AFE_CONN1, CONN_I05_O03, 1, 0),
++	SOC_DAPM_SINGLE_AUTODISABLE("DL2_CH1", AFE_CONN1, CONN_I07_O03, 1, 0),
++};
++
++static const struct snd_kcontrol_new adda_dl_ch2_mix[] = {
++	SOC_DAPM_SINGLE_AUTODISABLE("DL1_CH1", AFE_CONN2, CONN_I05_O04, 1, 0),
++	SOC_DAPM_SINGLE_AUTODISABLE("DL1_CH2", AFE_CONN2, CONN_I06_O04, 1, 0),
++	SOC_DAPM_SINGLE_AUTODISABLE("DL2_CH2", AFE_CONN2, CONN_I08_O04, 1, 0),
++};
++
++static int adda_ul_event(struct snd_soc_dapm_widget *w, struct snd_kcontrol *kcontrol,
++			 int event)
++{
++	if (event == SND_SOC_DAPM_POST_PMD)
++		usleep_range(125, 135);	/* 1/fs at 8 kHz before the AFE goes off */
++	return 0;
++}
++
++enum {
++	SUPPLY_SEQ_AUD_TOP_PDN,
++	SUPPLY_SEQ_ADDA_AFE_ON,
++	SUPPLY_SEQ_ADDA_DL_ON,
++	SUPPLY_SEQ_ADDA_UL_ON,
++};
++
++static const struct snd_soc_dapm_widget adda_widgets[] = {
++	SND_SOC_DAPM_MIXER("ADDA_DL_CH1", SND_SOC_NOPM, 0, 0,
++			   adda_dl_ch1_mix, ARRAY_SIZE(adda_dl_ch1_mix)),
++	SND_SOC_DAPM_MIXER("ADDA_DL_CH2", SND_SOC_NOPM, 0, 0,
++			   adda_dl_ch2_mix, ARRAY_SIZE(adda_dl_ch2_mix)),
++
++	SND_SOC_DAPM_SUPPLY_S("ADDA Enable", SUPPLY_SEQ_ADDA_AFE_ON,
++			      AFE_ADDA_UL_DL_CON0, 0, 0, NULL, 0),
++	SND_SOC_DAPM_SUPPLY_S("ADDA Playback Enable", SUPPLY_SEQ_ADDA_DL_ON,
++			      AFE_ADDA_DL_SRC2_CON0, 0, 0, NULL, 0),
++	SND_SOC_DAPM_SUPPLY_S("ADDA Capture Enable", SUPPLY_SEQ_ADDA_UL_ON,
++			      AFE_ADDA_UL_SRC_CON0, 0, 0,
++			      adda_ul_event, SND_SOC_DAPM_POST_PMD),
++
++	SND_SOC_DAPM_SUPPLY_S("aud_dac_clk", SUPPLY_SEQ_AUD_TOP_PDN,
++			      AUDIO_TOP_CON0, PDN_DAC, 1, NULL, 0),
++	SND_SOC_DAPM_SUPPLY_S("aud_dac_predis_clk", SUPPLY_SEQ_AUD_TOP_PDN,
++			      AUDIO_TOP_CON0, PDN_DAC_PREDIS, 1, NULL, 0),
++	SND_SOC_DAPM_SUPPLY_S("aud_adc_clk", SUPPLY_SEQ_AUD_TOP_PDN,
++			      AUDIO_TOP_CON0, PDN_ADC, 1, NULL, 0),
++};
++
++static const struct snd_soc_dapm_route adda_routes[] = {
++	{"ADDA_DL_CH1", "DL1_CH1", "DL1"},
++	{"ADDA_DL_CH2", "DL1_CH1", "DL1"},
++	{"ADDA_DL_CH2", "DL1_CH2", "DL1"},
++	{"ADDA_DL_CH1", "DL2_CH1", "DL2"},
++	{"ADDA_DL_CH2", "DL2_CH2", "DL2"},
++
++	{"ADDA Playback", NULL, "ADDA_DL_CH1"},
++	{"ADDA Playback", NULL, "ADDA_DL_CH2"},
++
++	{"ADDA Playback", NULL, "ADDA Enable"},
++	{"ADDA Playback", NULL, "ADDA Playback Enable"},
++	{"ADDA Capture", NULL, "ADDA Enable"},
++	{"ADDA Capture", NULL, "ADDA Capture Enable"},
++
++	{"ADDA Playback", NULL, "aud_dac_clk"},
++	{"ADDA Playback", NULL, "aud_dac_predis_clk"},
++	{"ADDA Capture", NULL, "aud_adc_clk"},
++};
++
++static int adda_hw_params(struct snd_pcm_substream *substream, struct snd_pcm_hw_params *params,
++			  struct snd_soc_dai *dai)
++{
++	struct mtk_base_afe *afe = snd_soc_dai_get_drvdata(dai);
++	unsigned int rate = params_rate(params);
++
++	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK) {
++		unsigned int con0, con1;
++
++		regmap_write(afe->regmap, AFE_ADDA_PREDIS_CON0, 0);
++		regmap_write(afe->regmap, AFE_ADDA_PREDIS_CON1, 0);
++
++		con0 = mtk_adda_dl_rate_transform(afe, rate) << 28;
++		switch (rate) {
++		case 192000:
++			con0 |= (0x1 << 24) | BIT(14);
++			break;
++		case 96000:
++			con0 |= (0x2 << 24) | BIT(14);
++			break;
++		default:
++			con0 |= 0x3 << 24;
++			break;
++		}
++		con0 |= 0x3 << 11;			/* mute off */
++		if (rate == 8000 || rate == 16000)
++			con0 |= BIT(5);			/* voice input */
++		con0 |= BIT(1);				/* DL gain on */
++		/* -0.3 dB on the audio path, half gain at 96/192 kHz */
++		con1 = rate < 96000 ? 0xf74f0000 : 0x7ba70000;
++
++		regmap_write(afe->regmap, AFE_ADDA_DL_SRC2_CON0, con0);
++		regmap_write(afe->regmap, AFE_ADDA_DL_SRC2_CON1, con1);
++	} else {
++		unsigned int mode = mtk_adda_ul_rate_transform(afe, rate);
++
++		/* internal ADC (MT6351 over the AUD_DAT pins) */
++		regmap_update_bits(afe->regmap, AFE_ADDA_TOP_CON0, BIT(0), 0);
++		regmap_write(afe->regmap, AFE_ADDA_NEWIF_CFG0, 0x03F87201);
++		regmap_update_bits(afe->regmap, AFE_ADDA_NEWIF_CFG1, 0x3 << 10,
++				   (rate < 48000 ? 1 : 3) << 10);
++		/* voice mode (0..3 = 8/16/32/48 kHz) in both [18:17] and [20:19] */
++		regmap_update_bits(afe->regmap, AFE_ADDA_UL_SRC_CON0, GENMASK(20, 17),
++				   (mode << 17) | (mode << 19));
++	}
++	return 0;
++}
++
++static const struct snd_soc_dai_ops adda_ops = {
++	.hw_params = adda_hw_params,
++};
++
++static struct snd_soc_dai_driver adda_dai_driver[] = {
++	{
++		.name = "ADDA",
++		.id = MT6755_DAI_ADDA,
++		.playback = {
++			.stream_name = "ADDA Playback",
++			.channels_min = 1,
++			.channels_max = 2,
++			.rates = SNDRV_PCM_RATE_8000_48000 | SNDRV_PCM_RATE_96000 |
++				 SNDRV_PCM_RATE_192000,
++			.formats = MT6755_PCM_FORMATS,
++		},
++		.capture = {
++			.stream_name = "ADDA Capture",
++			.channels_min = 1,
++			.channels_max = 2,
++			.rates = SNDRV_PCM_RATE_8000 | SNDRV_PCM_RATE_16000 |
++				 SNDRV_PCM_RATE_32000 | SNDRV_PCM_RATE_48000,
++			.formats = MT6755_PCM_FORMATS,
++		},
++		.ops = &adda_ops,
++	},
++};
++
++/* ---------------- AFE ---------------- */
++
++static const struct regmap_config mt6755_afe_regmap_config = {
++	.reg_bits = 32,
++	.reg_stride = 4,
++	.val_bits = 32,
++	.max_register = AFE_MAX_REGISTER,
++};
++
++static irqreturn_t mt6755_afe_irq_handler(int irq_id, void *dev)
++{
++	struct mtk_base_afe *afe = dev;
++	unsigned int status, mcu_en;
++	irqreturn_t ret = IRQ_HANDLED;
++	int i;
++
++	regmap_read(afe->regmap, AFE_IRQ_MCU_EN, &mcu_en);
++	if (regmap_read(afe->regmap, AFE_IRQ_MCU_STATUS, &status) || !(status & mcu_en)) {
++		status = mcu_en & AFE_IRQ_STATUS_BITS;
++		ret = IRQ_NONE;
++		goto clear;
++	}
++
++	for (i = 0; i < MT6755_MEMIF_NUM; i++) {
++		struct mtk_base_afe_memif *memif = &afe->memif[i];
++
++		if (!memif->substream || memif->irq_usage < 0)
++			continue;
++		/* status/clear bit, not the enable bit (they differ for IRQ7) */
++		if (status & BIT(afe->irqs[memif->irq_usage].irq_data->irq_clr_shift))
++			snd_pcm_period_elapsed(memif->substream);
++	}
++clear:
++	regmap_write(afe->regmap, AFE_IRQ_MCU_CLR, status & AFE_IRQ_STATUS_BITS);
++	return ret;
++}
++
++static int mt6755_afe_runtime_suspend(struct device *dev)
++{
++	struct mtk_base_afe *afe = dev_get_drvdata(dev);
++	unsigned int v;
++	int retry = 0;
++
++	regmap_update_bits(afe->regmap, AFE_DAC_CON0, BIT(AFE_ON), 0);
++	do {
++		regmap_read(afe->regmap, AFE_DAC_CON0, &v);
++		if (!(v & AFE_ON_RETM))
++			break;
++		udelay(10);
++	} while (++retry < 1000);
++	regmap_update_bits(afe->regmap, AFE_IRQ_MCU_CLR, 0xffff, 0xffff);
++	regmap_update_bits(afe->regmap, AUDIO_TOP_CON0, BIT(PDN_AFE), BIT(PDN_AFE));
++	return 0;
++}
++
++static int mt6755_afe_runtime_resume(struct device *dev)
++{
++	struct mtk_base_afe *afe = dev_get_drvdata(dev);
++
++	/* AFE clock on, APB3 bus select as the vendor init does */
++	regmap_update_bits(afe->regmap, AUDIO_TOP_CON0, BIT(PDN_AFE) | BIT(APB3_SEL),
++			   BIT(APB3_SEL));
++	/* IRQs to the MCU only */
++	regmap_write(afe->regmap, AFE_IRQ_MCU_EN, 0x7f);
++	/* all output ports 24-bit */
++	regmap_update_bits(afe->regmap, AFE_CONN_24BIT, 0x3fffffff, 0x3fffffff);
++	regmap_update_bits(afe->regmap, AFE_DAC_CON0, BIT(AFE_ON), BIT(AFE_ON));
++	return 0;
++}
++
++static const struct snd_soc_component_driver mt6755_afe_pcm_dai_component = {
++	.name = "mt6755-afe-pcm-dai",
++};
++
++static int mt6755_add_sub_dai(struct mtk_base_afe *afe, struct snd_soc_dai_driver *drv, int ndrv,
++			      const struct snd_soc_dapm_widget *w, int nw,
++			      const struct snd_soc_dapm_route *r, int nr)
++{
++	struct mtk_base_afe_dai *dai = devm_kzalloc(afe->dev, sizeof(*dai), GFP_KERNEL);
++
++	if (!dai)
++		return -ENOMEM;
++	list_add(&dai->list, &afe->sub_dais);
++	dai->dai_drivers = drv;
++	dai->num_dai_drivers = ndrv;
++	dai->dapm_widgets = w;
++	dai->num_dapm_widgets = nw;
++	dai->dapm_routes = r;
++	dai->num_dapm_routes = nr;
++	return 0;
++}
++
++static int mt6755_afe_pcm_dev_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct mtk_base_afe *afe;
++	int i, irq_id, ret;
++
++	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(32));
++	if (ret)
++		return ret;
++
++	afe = devm_kzalloc(dev, sizeof(*afe), GFP_KERNEL);
++	if (!afe)
++		return -ENOMEM;
++	afe->dev = dev;
++
++	afe->base_addr = devm_platform_ioremap_resource(pdev, 0);
++	if (IS_ERR(afe->base_addr))
++		return PTR_ERR(afe->base_addr);
++	afe->regmap = devm_regmap_init_mmio(dev, afe->base_addr, &mt6755_afe_regmap_config);
++	if (IS_ERR(afe->regmap))
++		return PTR_ERR(afe->regmap);
++
++	afe->memif_size = MT6755_MEMIF_NUM;
++	afe->memif = devm_kcalloc(dev, afe->memif_size, sizeof(*afe->memif), GFP_KERNEL);
++	if (!afe->memif)
++		return -ENOMEM;
++	for (i = 0; i < afe->memif_size; i++) {
++		afe->memif[i].data = &memif_data[i];
++		afe->memif[i].irq_usage = -1;
++	}
++
++	mutex_init(&afe->irq_alloc_lock);
++	afe->irqs_size = MT6755_IRQ_NUM;
++	afe->irqs = devm_kcalloc(dev, afe->irqs_size, sizeof(*afe->irqs), GFP_KERNEL);
++	if (!afe->irqs)
++		return -ENOMEM;
++	for (i = 0; i < afe->irqs_size; i++)
++		afe->irqs[i].irq_data = &irq_data[i];
++
++	irq_id = platform_get_irq(pdev, 0);
++	if (irq_id < 0)
++		return irq_id;
++	ret = devm_request_irq(dev, irq_id, mt6755_afe_irq_handler, IRQF_TRIGGER_NONE,
++			       "asys-isr", afe);
++	if (ret)
++		return dev_err_probe(dev, ret, "could not request asys-isr\n");
++
++	INIT_LIST_HEAD(&afe->sub_dais);
++	ret = mt6755_add_sub_dai(afe, adda_dai_driver, ARRAY_SIZE(adda_dai_driver),
++				 adda_widgets, ARRAY_SIZE(adda_widgets),
++				 adda_routes, ARRAY_SIZE(adda_routes));
++	if (!ret)
++		ret = mt6755_add_sub_dai(afe, mt6755_memif_dai_driver,
++					 ARRAY_SIZE(mt6755_memif_dai_driver),
++					 mt6755_memif_widgets, ARRAY_SIZE(mt6755_memif_widgets),
++					 mt6755_memif_routes, ARRAY_SIZE(mt6755_memif_routes));
++	if (ret)
++		return ret;
++	ret = mtk_afe_combine_sub_dai(afe);
++	if (ret)
++		return ret;
++
++	afe->mtk_afe_hardware = &mt6755_afe_hardware;
++	afe->memif_fs = mt6755_memif_fs;
++	afe->irq_fs = mt6755_memif_fs;
++	afe->runtime_resume = mt6755_afe_runtime_resume;
++	afe->runtime_suspend = mt6755_afe_runtime_suspend;
++
++	platform_set_drvdata(pdev, afe);
++
++	ret = devm_pm_runtime_enable(dev);
++	if (ret)
++		return ret;
++	/* as on MT6797: the AFE (and its power domain) stays on while the driver is bound */
++	ret = pm_runtime_resume_and_get(dev);
++	if (ret)
++		return dev_err_probe(dev, ret, "power on\n");
++
++	ret = devm_snd_soc_register_component(dev, &mtk_afe_pcm_platform, NULL, 0);
++	if (ret)
++		return dev_err_probe(dev, ret, "platform component\n");
++	ret = devm_snd_soc_register_component(dev, &mt6755_afe_pcm_dai_component,
++					      afe->dai_drivers, afe->num_dai_drivers);
++	if (ret)
++		return dev_err_probe(dev, ret, "dai component\n");
++	return 0;
++}
++
++static const struct of_device_id mt6755_afe_pcm_dt_match[] = {
++	{ .compatible = "mediatek,mt6755-audio" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, mt6755_afe_pcm_dt_match);
++
++static const struct dev_pm_ops mt6755_afe_pm_ops = {
++	RUNTIME_PM_OPS(mt6755_afe_runtime_suspend, mt6755_afe_runtime_resume, NULL)
++};
++
++static struct platform_driver mt6755_afe_pcm_driver = {
++	.driver = {
++		.name = "mt6755-audio",
++		.of_match_table = mt6755_afe_pcm_dt_match,
++		.pm = pm_ptr(&mt6755_afe_pm_ops),
++	},
++	.probe = mt6755_afe_pcm_dev_probe,
++};
++module_platform_driver(mt6755_afe_pcm_driver);
++
++MODULE_DESCRIPTION("MediaTek ALSA SoC AFE platform driver for MT6755");
++MODULE_LICENSE("GPL");
+diff --git a/sound/soc/mediatek/mt6755/mt6755-mt6351.c b/sound/soc/mediatek/mt6755/mt6755-mt6351.c
+new file mode 100644
+index 000000000..535acc84a
+--- /dev/null
++++ b/sound/soc/mediatek/mt6755/mt6755-mt6351.c
+@@ -0,0 +1,190 @@
++// SPDX-License-Identifier: GPL-2.0
++//
++// MT6755/MT6750 + MT6351 ALSA SoC machine driver (based on mt6797-mt6351.c).
++//
++// Speaker: an external GPIO-controlled class-D amplifier (awinic,aw8738 aux device, prefix
++// "Speaker Amp") fed from the MT6351 headphone buffer, as the stock "int_hp_buf" option says.
++// Headphone jack: a plain GPIO switch; plugging in turns the speaker pin off.
++
++#include <linux/gpio/consumer.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++#include <sound/jack.h>
++#include <sound/soc.h>
++
++SND_SOC_DAILINK_DEFS(playback_1,
++	DAILINK_COMP_ARRAY(COMP_CPU("DL1")),
++	DAILINK_COMP_ARRAY(COMP_DUMMY()),
++	DAILINK_COMP_ARRAY(COMP_EMPTY()));
++
++SND_SOC_DAILINK_DEFS(playback_2,
++	DAILINK_COMP_ARRAY(COMP_CPU("DL2")),
++	DAILINK_COMP_ARRAY(COMP_DUMMY()),
++	DAILINK_COMP_ARRAY(COMP_EMPTY()));
++
++SND_SOC_DAILINK_DEFS(capture_1,
++	DAILINK_COMP_ARRAY(COMP_CPU("UL1")),
++	DAILINK_COMP_ARRAY(COMP_DUMMY()),
++	DAILINK_COMP_ARRAY(COMP_EMPTY()));
++
++SND_SOC_DAILINK_DEFS(primary_codec,
++	DAILINK_COMP_ARRAY(COMP_CPU("ADDA")),
++	DAILINK_COMP_ARRAY(COMP_CODEC(NULL, "mt6351-snd-codec-aif1")),
++	DAILINK_COMP_ARRAY(COMP_EMPTY()));
++
++static struct snd_soc_dai_link mt6755_mt6351_dai_links[] = {
++	/* FE */
++	{
++		.name = "Playback_1",
++		.stream_name = "Playback_1",
++		.trigger = {SND_SOC_DPCM_TRIGGER_PRE, SND_SOC_DPCM_TRIGGER_PRE},
++		.dynamic = 1,
++		.playback_only = 1,
++		SND_SOC_DAILINK_REG(playback_1),
++	},
++	{
++		.name = "Playback_2",
++		.stream_name = "Playback_2",
++		.trigger = {SND_SOC_DPCM_TRIGGER_PRE, SND_SOC_DPCM_TRIGGER_PRE},
++		.dynamic = 1,
++		.playback_only = 1,
++		SND_SOC_DAILINK_REG(playback_2),
++	},
++	{
++		.name = "Capture_1",
++		.stream_name = "Capture_1",
++		.trigger = {SND_SOC_DPCM_TRIGGER_PRE, SND_SOC_DPCM_TRIGGER_PRE},
++		.dynamic = 1,
++		.capture_only = 1,
++		SND_SOC_DAILINK_REG(capture_1),
++	},
++	/* BE */
++	{
++		.name = "Primary Codec",
++		.no_pcm = 1,
++		.ignore_suspend = 1,
++		SND_SOC_DAILINK_REG(primary_codec),
++	},
++};
++
++static const struct snd_soc_dapm_widget mt6755_mt6351_widgets[] = {
++	SND_SOC_DAPM_SPK("Speaker", NULL),
++	SND_SOC_DAPM_HP("Headphone", NULL),
++	SND_SOC_DAPM_MIC("Internal Mic", NULL),
++	SND_SOC_DAPM_MIC("Headset Mic", NULL),
++	SND_SOC_DAPM_MIC("Back Mic", NULL),
++};
++
++static const struct snd_soc_dapm_route mt6755_mt6351_routes[] = {
++	{ "Headphone", NULL, "Headphone L" },
++	{ "Headphone", NULL, "Headphone R" },
++	{ "Speaker Amp IN", NULL, "Headphone L" },
++	{ "Speaker Amp IN", NULL, "Headphone R" },
++	{ "Speaker", NULL, "Speaker Amp OUT" },
++	{ "AIN0", NULL, "Internal Mic" },
++	{ "AIN1", NULL, "Headset Mic" },
++	{ "AIN2", NULL, "Back Mic" },
++};
++
++static const struct snd_kcontrol_new mt6755_mt6351_controls[] = {
++	SOC_DAPM_PIN_SWITCH("Speaker"),
++	SOC_DAPM_PIN_SWITCH("Headphone"),
++	SOC_DAPM_PIN_SWITCH("Internal Mic"),
++	SOC_DAPM_PIN_SWITCH("Headset Mic"),
++	SOC_DAPM_PIN_SWITCH("Back Mic"),
++};
++
++static struct snd_soc_jack hp_jack;
++
++static struct snd_soc_jack_pin hp_jack_pins[] = {
++	{ .pin = "Headphone", .mask = SND_JACK_HEADPHONE },
++	{ .pin = "Speaker", .mask = SND_JACK_HEADPHONE, .invert = 1 },
++};
++
++static struct snd_soc_jack_gpio hp_jack_gpio = {
++	.name = "jack-detect",
++	.report = SND_JACK_HEADPHONE,
++	.debounce_time = 150,
++};
++
++static int mt6755_mt6351_late_probe(struct snd_soc_card *card)
++{
++	int ret;
++
++	if (gpiod_count(card->dev, "jack-detect") <= 0)
++		return 0;
++	ret = snd_soc_card_jack_new_pins(card, "Headphone Jack", SND_JACK_HEADPHONE, &hp_jack,
++					 hp_jack_pins, ARRAY_SIZE(hp_jack_pins));
++	if (ret)
++		return ret;
++	hp_jack_gpio.gpiod_dev = card->dev;
++	return snd_soc_jack_add_gpiods(card->dev, &hp_jack, 1, &hp_jack_gpio);
++}
++
++static struct snd_soc_card mt6755_mt6351_card = {
++	.name = "mt6755-mt6351",
++	.owner = THIS_MODULE,
++	.dai_link = mt6755_mt6351_dai_links,
++	.num_links = ARRAY_SIZE(mt6755_mt6351_dai_links),
++	.dapm_widgets = mt6755_mt6351_widgets,
++	.num_dapm_widgets = ARRAY_SIZE(mt6755_mt6351_widgets),
++	.dapm_routes = mt6755_mt6351_routes,
++	.num_dapm_routes = ARRAY_SIZE(mt6755_mt6351_routes),
++	.controls = mt6755_mt6351_controls,
++	.num_controls = ARRAY_SIZE(mt6755_mt6351_controls),
++	.late_probe = mt6755_mt6351_late_probe,
++};
++
++static int mt6755_mt6351_dev_probe(struct platform_device *pdev)
++{
++	struct snd_soc_card *card = &mt6755_mt6351_card;
++	struct device_node *platform_node, *codec_node;
++	struct snd_soc_dai_link *dai_link;
++	int ret, i;
++
++	card->dev = &pdev->dev;
++
++	platform_node = of_parse_phandle(pdev->dev.of_node, "mediatek,platform", 0);
++	if (!platform_node)
++		return dev_err_probe(&pdev->dev, -EINVAL, "mediatek,platform missing\n");
++	codec_node = of_parse_phandle(pdev->dev.of_node, "mediatek,audio-codec", 0);
++	if (!codec_node) {
++		of_node_put(platform_node);
++		return dev_err_probe(&pdev->dev, -EINVAL, "mediatek,audio-codec missing\n");
++	}
++	for_each_card_prelinks(card, i, dai_link) {
++		if (!dai_link->platforms->name)
++			dai_link->platforms->of_node = platform_node;
++		if (!dai_link->codecs->name)
++			dai_link->codecs->of_node = codec_node;
++	}
++
++	ret = snd_soc_of_parse_aux_devs(card, "audio-aux-devs");
++	if (!ret)
++		ret = devm_snd_soc_register_card(&pdev->dev, card);
++	if (ret)
++		dev_err_probe(&pdev->dev, ret, "register card\n");
++
++	of_node_put(codec_node);
++	of_node_put(platform_node);
++	return ret;
++}
++
++static const struct of_device_id mt6755_mt6351_dt_match[] = {
++	{ .compatible = "mediatek,mt6755-mt6351-sound" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, mt6755_mt6351_dt_match);
++
++static struct platform_driver mt6755_mt6351_driver = {
++	.driver = {
++		.name = "mt6755-mt6351",
++		.of_match_table = mt6755_mt6351_dt_match,
++	},
++	.probe = mt6755_mt6351_dev_probe,
++};
++module_platform_driver(mt6755_mt6351_driver);
++
++MODULE_DESCRIPTION("MT6755 MT6351 ALSA SoC machine driver");
++MODULE_LICENSE("GPL");
+-- 
+2.47.3
+

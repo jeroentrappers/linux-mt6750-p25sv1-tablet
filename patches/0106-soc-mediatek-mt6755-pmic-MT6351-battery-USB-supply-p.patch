@@ -1,7 +1,7 @@
 From 435965c6e782a7d4158120e8b60fed40b478023f Mon Sep 17 00:00:00 2001
 From: Jeroen Trappers <jeroen.trappers@gmail.com>
 Date: Wed, 16 Dec 2026 22:48:13 +0100
-Subject: [PATCH 106/116] soc: mediatek: mt6755-pmic: MT6351 battery, USB
+Subject: [PATCH 106/121] soc: mediatek: mt6755-pmic: MT6351 battery, USB
  supply, power key, touch supply
 
 MT6351 path: battery voltage (BATSNS) and NTC temperature (BATON) from the AUXADC through its own request register (0x0E98; 0x0E9A is RQST0_CLR on this PMIC), charger presence from CHR_CON0 RGS_CHRDET (0x0F78 b5), a voltage-based capacity estimate, the power key from TOPSTATUS at 0x0220, and VLDO28 (touch supply, off after lk) switched on. Addresses taken from the MT6351 register headers and checked against the running stock firmware.

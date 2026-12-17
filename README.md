@@ -2,6 +2,8 @@
 
 This repository ports mainline Linux to a cheap MT6750 tablet, to run Debian 13 with full hardware support. The tablet is sold on AliExpress under names like "VOVE Pad16-Pro" and "Pad6s-Pro".
 
+> **Project state (2026-12-17): paused.** The tablet ran Debian 13 with Phosh on Linux 7.3.1 with the hardware listed under Status. It was then restored to its original stock state (procedure in [docs/restore.md](docs/restore.md)). Everything needed to redo the port is here: kernel patches, device tree, scripts and per-chip notes.
+
 It builds on [pminervini/linux-mt6750-tablet](https://github.com/pminervini/linux-mt6750-tablet), which runs Linux 7.3.1 on a closely related MT6750 board (k50v1). This repository adds the device tree and driver changes for the P25sv1 board.
 
 ## Hardware
@@ -47,24 +49,26 @@ The long-term plan, phase by phase, is in [docs/ROADMAP.md](docs/ROADMAP.md).
 | First mainline boot (Linux 7.3.1, 8 CPUs, 3 GB, eMMC, USB network, framebuffer console) | Done |
 | Debian 13 with systemd, ssh over USB | Done (root on a 17 GiB `debian` partition split off userdata; cache as fallback) |
 | Unattended test loop | Done: [scripts/deploy.sh](scripts/deploy.sh) installs from Debian; a failed boot is caught at the preloader and lk fastboot restores the last good image |
+| Recovery from kernel hangs | Done: the watchdog reset is a PMIC power cycle that used to end in power-off charging; the kernel now pre-sets the RTC "reboot" and "boot recovery" flags, so a hang comes back to Debian in about 80 s (patch 0117) |
 | MT6351 PMIC: RTC, power key, battery voltage/temperature, charger detect | Done (temperature not calibrated yet) |
 | I2C buses, MSA311 accelerometer, backlight (DISP_PWM) | Done |
 | Touchscreen (new Betterlife BLT7xx6 driver) | Done: multi-touch events over the full 800×1280 panel |
 | GPU: Mali-T860 MP2 with Panfrost (MFG power domain + clock glue) | Done: Mesa OpenGL ES 3.1 / OpenGL 3.1 (fixed 520 MHz, no DVFS yet) |
 | Desktop: Phosh (Debian `phosh-tablet`), phoc rendering on Panfrost | Done (user `tablet`) |
 | Display: KMS with page flips and vblank on lk's running pipeline (new `mt6755-lkfb`, OVL0 layer 0; ~57.5 Hz); blanking turns off backlight and layer | Done (phase A); panel sleep over DSI and full mediatek-drm next |
-| Auto-rotation: MSA311 mount matrix (from stock direction 5), iio-sensor-proxy | Done |
+| Auto-rotation: MSA311 mount matrix (from stock direction 5), iio-sensor-proxy | Done (portrait/landscape axes from the stock config; signs not checked by eye) |
 | Wi-Fi under NetworkManager (Phosh's Wi-Fi menu); saved network imported on the device | Done |
 | Wi-Fi (CONSYS, MT6351 LDO port): connects at boot, DHCP, internet | Done |
 | Bluetooth (CONSYS, VHCI bridge, BlueZ) | Done (scan works) |
 | GPS, FM radio | Next (same CONSYS stack) |
-| Audio, cameras, charger control (PSC5425E), LTE modem | Planned |
+| Audio: SPM AUDIO domain, new MT6755 AFE driver, MT6351 codec through a PMIC regmap bridge, GPIO speaker amp | Work in progress: the card registers and the AFE plays when driven by hand, but starting playback through ALSA hangs the SoC ([docs/chips/mt6755-audio.md](docs/chips/mt6755-audio.md#status-2026-12-17)) |
+| Cameras, charger control (PSC5425E), LTE modem | Planned |
 
 ## How the tablet boots mainline
 
-The stock lk bootloader loads the mainline kernel from the `recovery` partition, as in the upstream project. Stock Android stays installed as a fallback: `adb reboot recovery` boots Linux once; any reboot or failure ends back in Android.
+The stock lk bootloader loads the mainline kernel from the `recovery` partition, as in the upstream project. The RTC "boot recovery" flag (`/sys/kernel/mt6755_pmic/boot_recovery`, set by the kernel at every boot) makes every reboot come back to Linux; write 0 to it before a reboot to start Android once.
 
-Debian lives in `/cache/debian`. `userdata` is full-disk encrypted with a key held by the TEE, which mainline cannot use, and Android only keeps OTA and recovery logs in `cache`.
+Debian lives on a 17 GiB `debian` partition split off the end of `userdata` ([docs/storage.md](docs/storage.md)); the first bring-up used `/cache/debian`, which the initramfs still accepts as a fallback. Android's `userdata` is encrypted with a key held by the TEE, which mainline cannot use.
 
 ```
 scripts/build.sh                     # kernel, DTB, modules
@@ -72,6 +76,7 @@ scripts/mkimage.sh <tag>             # boot image for the recovery partition (ch
 scripts/mkrootfs.sh                  # Debian 13 arm64 tree, no root or emulation needed
 scripts/push-rootfs.sh               # (Android, adb root) tree into /cache/debian
 scripts/autotest.sh <img> <tag>      # flash, boot, collect journal and dmesg over ssh, back to Android
+scripts/deploy.sh <img>              # from a running Debian: modules + image, reboot, keep the last good image
 ```
 
 On the first boot the initramfs runs the debootstrap second stage on the tablet itself. After a failure, `scripts/catch-boot.sh` catches the preloader as the board powers back on, starts lk in fastboot mode and reboots it into Android, so no buttons are needed. Kernel logs are mirrored to the unused `expdb` partition (`scripts/readback.sh`).

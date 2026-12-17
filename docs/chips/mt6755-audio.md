@@ -46,6 +46,25 @@ Vendor files used, all under [D] unless noted:
 
 The stock kernel runs this same driver family. [I] contains only `mt_soc_codec_63xx` and none of `mt_soc_codec_6353`, and the `[name:mt_soc_*&]` tags in [I] match the file names of `mt_soc_audio_6755`. The stock build is newer than [D]: it prints `Aud_Switch_cntr`, which [D] does not, and its DT has `use_ul_260k`, which [D] never reads. So [D] is a close reference, not the exact stock source.
 
+## Status (2026-12-17)
+
+Implemented (kernel patches 0118-0121; the `mt6755-pmic.c` regmap bridge is in 0117):
+
+- **SPM AUDIO power domain** (`mediatek,mt6755-audio-pd` in `mt6755-mfg.c`): powers up, status bit 24 set, SRAM banks released, AFE registers readable.
+- **PMIC regmap bridge** (`mediatek,mt6351-p25sv1`): the upstream MT6351 codec probes through it; `update_bits` goes through the locked `mt6755_pmic_rmw()`.
+- **`mt6351.c` opt-outs**: `mediatek,no-ul-260k` and `mediatek,no-vusb33-ldo-control` (section 3.3 rows 1-2).
+- **MT6755 AFE driver** (`sound/soc/mediatek/mt6755/`): DL1, DL2, VUL; IRQ1/2/7; ADDA back end with the MT6755 uplink and the packed interconnect bits of section 2.2. The IRQ handler tests the clear bit, not the enable bit (upstream MT6797 uses the enable shift, wrong for IRQ7).
+- **Machine driver** with the `awinic,aw8738` amplifier on GPIO22, card controls and routes of section 6. Jack detection is left out: GPIO2 reads low with nothing known about the plug state, so the polarity is unmeasured.
+- GPIO24 (HP de-pop) hogged high. lk already leaves GPIO149-151 in their AUD function (mode 1), the INFRA audio gates open and the muxes on clk26m / syspll1_d4, so no clock code was needed.
+
+Measured:
+
+- The card registers (`mt6755-mt6351`, Playback_1/2, Capture_1) with all codec and AFE controls.
+- **Driving the AFE by hand works.** [`scripts/afe-regtest.sh`](../../scripts/afe-regtest.sh) replays a DL1 playback start with `devmem` (memif from lk's idle boot framebuffer, interconnect, DL SRC2, ADDA on, DL1 on, IRQ1): `DL1_CUR` moves, IRQ1 fires at the programmed rate, and everything switches off cleanly.
+- **Starting DL1 playback through ALSA hard-hangs the SoC**, even with the codec outputs closed and the amplifier off ([`scripts/audio-steptest.sh`](../../scripts/audio-steptest.sh) dies at step 2; nothing reaches the journal). Mixer routing alone (step 1) is fine.
+
+Not yet known: which part of the ALSA path differs from the hand replay. Candidates: the DMA buffer the driver allocates (the replay used reserved memory at `0x7f1d0000`), the IRQ path with a live substream, or the codec's DAPM writes over the PMIC wrapper. [`scripts/audio-bisect.sh`](../../scripts/audio-bisect.sh) splits open/`hw_params`/`prepare` (stage A) from the stream start (stage B); stage A was the next test when the work stopped. Since the hang-recovery patch, such tests are safe to run unattended: a hang returns to Debian in about 80 s.
+
 ## 0. Summary
 
 - **AFE.** The base is `0x11220000` (size 0x1000), the IRQ is GIC SPI 142, level low, and the AFE sits in the SPM AUDIO power domain. It is **not** register-compatible with upstream `mt6797` in three places:

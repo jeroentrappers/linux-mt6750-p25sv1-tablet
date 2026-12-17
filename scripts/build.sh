@@ -120,6 +120,9 @@ if [ ! -f $OUT/.config ] || [ "${1:-all}" = config ]; then
   # display phase A: KMS on lk's running pipeline (OVL0 layer 0 only); simpledrm stays as the
   # early console until it binds. CMA for scanout buffers (4 MiB each).
   $C -e DRM_MT6755_LKFB --set-val CMA_SIZE_MBYTES 128
+  # audio: MT6755 AFE + MT6351 codec (via the mt6755-pmic regmap bridge) + GPIO speaker amp
+  $C -e SOUND -e SND -e SND_SOC -m SND_SOC_MT6755 -m SND_SOC_MT6755_MT6351 -m SND_SOC_MT6351 \
+     -m SND_SOC_AW8738
   $M olddefconfig
 fi
 [ "${1:-all}" = config ] && exit 0

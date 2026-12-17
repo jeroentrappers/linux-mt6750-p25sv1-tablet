@@ -1,0 +1,136 @@
+From f5b35c870a4c40505b42bfb8d5aa5007fb93ce2a Mon Sep 17 00:00:00 2001
+From: Jeroen Trappers <jeroen.trappers@gmail.com>
+Date: Thu, 17 Dec 2026 10:57:04 +0100
+Subject: [PATCH 118/121] soc: mediatek: mt6755-mfg: SPM AUDIO power domain
+
+Second compatible, mediatek,mt6755-audio-pd: the AUDIO MTCMOS (status bit 24, SRAM PDN [11:8] / ACK [15:12], released one bank at a time, no bus protect), mapping SPM without claiming it. Verified: the domain powers up and the AFE registers read back.
+---
+ drivers/soc/mediatek/mt6755-mfg.c | 93 +++++++++++++++++++++++++++++++
+ 1 file changed, 93 insertions(+)
+
+diff --git a/drivers/soc/mediatek/mt6755-mfg.c b/drivers/soc/mediatek/mt6755-mfg.c
+index 6184e2c57..36dbfe7a7 100644
+--- a/drivers/soc/mediatek/mt6755-mfg.c
++++ b/drivers/soc/mediatek/mt6755-mfg.c
+@@ -7,6 +7,8 @@
+  *  - one clock, the MFGCFG BG3D gate, whose parent is mfg_sel as the preloader leaves it
+  *    (MMPLL at 520 MHz, ungated). After ungating, MFGCFG+0x1c = 7 as the vendor glue does on
+  *    every power-up (meaning undocumented).
++ * A second compatible, "mediatek,mt6755-audio-pd", provides the SPM AUDIO MTCMOS (status bit 24,
++ * SRAM PDN [11:8] / ACK [15:12], no bus protect) for the AFE (docs/chips/mt6755-audio.md 4.3).
+  * Register sources: docs/chips/mt6755-gpu.md. No DVFS yet: the GPU runs at the boot OPP
+  * (520 MHz, VGPU 1.0 V as left by the preloader).
+  */
+@@ -27,6 +29,10 @@
+ #define SPM_PWR_STATUS_2ND	0x184
+ #define SPM_MFG_ASYNC_PWR_CON	0x334
+ #define SPM_MFG_PWR_CON		0x338
++#define SPM_AUDIO_PWR_CON	0x314
++#define AUDIO_STA		BIT(24)
++#define AUDIO_SRAM_PDN(i)	BIT(8 + (i))
++#define AUDIO_SRAM_ACK(i)	BIT(12 + (i))
+ #define MFG_ASYNC_STA		BIT(23)
+ #define MFG_STA			BIT(4)
+ 
+@@ -229,11 +235,98 @@ static int mt6755_mfg_probe(struct platform_device *pdev)
+ 	return 0;
+ }
+ 
++static int audio_power_on(struct generic_pm_domain *pd)
++{
++	struct mt6755_mfg *m = container_of(pd, struct mt6755_mfg, pd);
++	void __iomem *r = m->spm + SPM_AUDIO_PWR_CON;
++	int i, ret;
++	u32 v;
++
++	writel(SPM_PROJECT_KEY, m->spm + SPM_POWERON_CONFIG_EN);
++	ret = mtcmos_on(m, SPM_AUDIO_PWR_CON, AUDIO_STA);
++	if (ret) {
++		dev_err(m->dev, "AUDIO MTCMOS power-on timeout\n");
++		return ret;
++	}
++	for (i = 0; i < 4; i++) {
++		writel(readl(r) & ~AUDIO_SRAM_PDN(i), r);
++		ret = readl_poll_timeout_atomic(r, v, !(v & AUDIO_SRAM_ACK(i)), 1, TIMEOUT_US);
++		if (ret) {
++			dev_err(m->dev, "AUDIO SRAM %d power-on timeout (con 0x%08x)\n", i, v);
++			return ret;
++		}
++	}
++	return 0;
++}
++
++static int audio_power_off(struct generic_pm_domain *pd)
++{
++	struct mt6755_mfg *m = container_of(pd, struct mt6755_mfg, pd);
++	void __iomem *r = m->spm + SPM_AUDIO_PWR_CON;
++	u32 v;
++	int ret;
++
++	writel(SPM_PROJECT_KEY, m->spm + SPM_POWERON_CONFIG_EN);
++	writel(readl(r) | AUDIO_SRAM_PDN(0) | AUDIO_SRAM_PDN(1) | AUDIO_SRAM_PDN(2) |
++	       AUDIO_SRAM_PDN(3), r);
++	ret = readl_poll_timeout_atomic(r, v, (v & GENMASK(15, 12)) == GENMASK(15, 12), 1,
++					TIMEOUT_US);
++	if (ret)
++		return ret;
++	return mtcmos_off(m, SPM_AUDIO_PWR_CON, AUDIO_STA);
++}
++
++static int mt6755_audio_pd_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct resource res;
++	struct mt6755_mfg *m;
++	int ret;
++
++	m = devm_kzalloc(dev, sizeof(*m), GFP_KERNEL);
++	if (!m)
++		return -ENOMEM;
++	m->dev = dev;
++	/* SPM is already requested by the MFG node: map only */
++	ret = of_address_to_resource(dev->of_node, 0, &res);
++	if (ret)
++		return ret;
++	m->spm = devm_ioremap(dev, res.start, resource_size(&res));
++	if (!m->spm)
++		return -ENOMEM;
++
++	m->pd.name = "audio";
++	m->pd.power_on = audio_power_on;
++	m->pd.power_off = audio_power_off;
++	ret = pm_genpd_init(&m->pd, NULL, !(readl(m->spm + SPM_PWR_STATUS) & AUDIO_STA));
++	if (ret)
++		return ret;
++	ret = of_genpd_add_provider_simple(dev->of_node, &m->pd);
++	if (ret)
++		pm_genpd_remove(&m->pd);
++	return ret;
++}
++
+ static const struct of_device_id mt6755_mfg_match[] = {
+ 	{ .compatible = "mediatek,mt6755-mfg" },
+ 	{ }
+ };
+ 
++static const struct of_device_id mt6755_audio_pd_match[] = {
++	{ .compatible = "mediatek,mt6755-audio-pd" },
++	{ }
++};
++
++static struct platform_driver mt6755_audio_pd_driver = {
++	.probe = mt6755_audio_pd_probe,
++	.driver = {
++		.name = "mt6755-audio-pd",
++		.of_match_table = mt6755_audio_pd_match,
++		.suppress_bind_attrs = true,
++	},
++};
++builtin_platform_driver(mt6755_audio_pd_driver);
++
+ static struct platform_driver mt6755_mfg_driver = {
+ 	.probe = mt6755_mfg_probe,
+ 	.driver = {
+-- 
+2.47.3
+
