@@ -110,6 +110,9 @@ if [ ! -f $OUT/.config ] || [ "${1:-all}" = config ]; then
   $C -m TOUCHSCREEN_BETTERLIFE
   # GPU: Mali-T860 through Panfrost (power/clock glue in mt6755-mfg.c)
   $C -e DRM -m DRM_PANFROST
+  # display as a KMS device (simpledrm on lk's framebuffer) for Wayland compositors; fbdev
+  # emulation keeps the console. simplefb off so both don't claim the same node.
+  $C -e DRM_SIMPLEDRM -e DRM_FBDEV_EMULATION -d FB_SIMPLE
   $M olddefconfig
 fi
 [ "${1:-all}" = config ] && exit 0

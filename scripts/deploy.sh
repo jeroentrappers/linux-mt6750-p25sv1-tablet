@@ -8,6 +8,13 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 IMG=$1; GOOD=${2:-$(cat work/release/GOOD 2>/dev/null || echo "$IMG")}
 S=work/s.sh
+# modules from the same build (work/out/modules), unless NOMODULES is set
+if [ -z "${NOMODULES:-}" ] && [ -d work/out/modules/lib/modules ]; then
+  KVER=$(ls work/out/modules/lib/modules)
+  tar -C work/out/modules/lib/modules --owner=0 --group=0 -czf - $KVER | \
+    $S "rm -rf /usr/lib/modules/$KVER.new && mkdir -p /usr/lib/modules/$KVER.new && tar -xzf - -C /usr/lib/modules/$KVER.new --strip-components=1 && rm -rf /usr/lib/modules/$KVER && mv /usr/lib/modules/$KVER.new /usr/lib/modules/$KVER && depmod $KVER"
+  echo "modules $KVER installed"
+fi
 $S 'cat > /tmp/new.img' < "$IMG"
 $S "set -e; [ \$(stat -c %s /tmp/new.img) = $(stat -c %s "$IMG") ]
   P=/dev/disk/by-partlabel/recovery; blockdev --setrw \$P

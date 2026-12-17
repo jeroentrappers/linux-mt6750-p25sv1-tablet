@@ -36,6 +36,8 @@ WDPID=$(pidof watchdog)
 LOGPART=expdb
 i=0; while [ ! -b /dev/mmcblk0 ] && [ $i -lt 20 ]; do sleep 1; i=$((i+1)); done
 if [ -b /dev/mmcblk0 ]; then
+  # /dev/mmcblk0 shows up before its partitions are registered: wait for the table (cache)
+  j=0; while ! grep -qs "PARTNAME=cache\$" /sys/class/block/mmcblk0p*/uevent && [ $j -lt 50 ]; do sleep 0.2; j=$((j+1)); done
   LP=$(grep -l "PARTNAME=$LOGPART\$" /sys/class/block/mmcblk0p*/uevent 2>/dev/null | head -1)
   LOGDEV=${LP:+/dev/$(basename $(dirname $LP))}
   CP=$(grep -l "PARTNAME=cache\$" /sys/class/block/mmcblk0p*/uevent 2>/dev/null | head -1)
@@ -162,6 +164,8 @@ if boot_debian; then
   for d in dev proc sys; do mount --move /$d /newroot/$d; done
   exec switch_root /newroot /usr/lib/systemd/systemd
 fi
-kill $DEADLINE 2>/dev/null
+# only an explicit debian.noboot keeps stage 0 up; any other failure is left to the deadline,
+# which reboots into the catcher (known-good image) instead of a board nobody can reach
+if [ -e /cache/debian.noboot ] || [ -e /droot/debian.noboot ]; then kill $DEADLINE 2>/dev/null; fi
 log "staying in stage 0; telnet 10.77.0.1"
 while true; do sleep 3600; done
