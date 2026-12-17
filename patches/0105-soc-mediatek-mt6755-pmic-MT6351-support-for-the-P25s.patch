@@ -1,7 +1,7 @@
 From 11206fce63d9ab21320a90f448c3302a0f1551c8 Mon Sep 17 00:00:00 2001
 From: Jeroen Trappers <jeroen.trappers@gmail.com>
 Date: Wed, 16 Dec 2026 22:36:55 +0100
-Subject: [PATCH 103/109] soc: mediatek: mt6755-pmic: MT6351 support for the
+Subject: [PATCH 105/113] soc: mediatek: mt6755-pmic: MT6351 support for the
  P25sv1 tablet: RTC, reboot alarm, power-off
 
 The PMIC wrapper and the RTC (same IP and register layout at 0x4000, years from 1968) are shared by the MT6353 and the MT6351; the charger, fuel gauge, power key and LDO writes use MT6353 addresses. On the P25sv1 the driver first checks SWCID (0x0202 = 0x5120, MT6351), then registers only the RTC, the reboot alarm and the power-off handler; the rest stays k50v1-only.

@@ -117,6 +117,9 @@ if [ ! -f $OUT/.config ] || [ "${1:-all}" = config ]; then
   # display as a KMS device (simpledrm on lk's framebuffer) for Wayland compositors; fbdev
   # emulation keeps the console. simplefb off so both don't claim the same node.
   $C -e DRM_SIMPLEDRM -e DRM_FBDEV_EMULATION -d FB_SIMPLE
+  # display phase A: KMS on lk's running pipeline (OVL0 layer 0 only); simpledrm stays as the
+  # early console until it binds. CMA for scanout buffers (4 MiB each).
+  $C -e DRM_MT6755_LKFB --set-val CMA_SIZE_MBYTES 128
   $M olddefconfig
 fi
 [ "${1:-all}" = config ] && exit 0

@@ -1,7 +1,7 @@
 From f937cd3ade4f274b3520dba82e88f91b9eb239e3 Mon Sep 17 00:00:00 2001
 From: Jeroen Trappers <jeroen.trappers@gmail.com>
 Date: Wed, 16 Dec 2026 19:24:31 +0100
-Subject: [PATCH 101/102] arm64: dts: mediatek: add MT6750 P25sv1 tablet (stage
+Subject: [PATCH 103/113] arm64: dts: mediatek: add MT6750 P25sv1 tablet (stage
  0)
 
 Board P25sv1_64_bsp, sold as VOVE Pad16-Pro / Pad6s-Pro: MT6750, MT6351 PMIC, 3 GiB RAM, 800x1280 DSI panel. Stage 0: CPUs, eMMC, USB device mode, lk framebuffer, SoC thermal, watchdog. Overlay parking nodes are generated from the board's own odmdtbo, which lk applies to every DTB it boots.
