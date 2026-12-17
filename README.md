@@ -50,7 +50,7 @@ The long-term plan, phase by phase, is in [docs/ROADMAP.md](docs/ROADMAP.md).
 | MT6351 PMIC: RTC, power key, battery voltage/temperature, charger detect | Done (temperature not calibrated yet) |
 | I2C buses, MSA311 accelerometer, backlight (DISP_PWM) | Done |
 | Touchscreen (new Betterlife BLT7xx6 driver) | Probes; touch events not verified yet |
-| GPU: Mali-T860 MP2 with Panfrost (MFG power domain + clock glue) | Done (fixed 520 MHz, no DVFS yet) |
+| GPU: Mali-T860 MP2 with Panfrost (MFG power domain + clock glue) | Done: Mesa OpenGL ES 3.1 / OpenGL 3.1 (fixed 520 MHz, no DVFS yet) |
 | Wi-Fi (CONSYS, MT6351 LDO port): connects at boot, DHCP, internet | Done |
 | Bluetooth (CONSYS, VHCI bridge, BlueZ) | Done (scan works) |
 | GPS, FM radio | Next (same CONSYS stack) |
