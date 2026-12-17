@@ -40,10 +40,17 @@ if [ -b /dev/mmcblk0 ]; then
   LOGDEV=${LP:+/dev/$(basename $(dirname $LP))}
   CP=$(grep -l "PARTNAME=cache\$" /sys/class/block/mmcblk0p*/uevent 2>/dev/null | head -1)
   CDEV=${CP:+/dev/$(basename $(dirname $CP))}
+  # "debian": the 17 GiB partition split off userdata (GPT edited 2026-12-17); root when present
+  DP=$(grep -l "PARTNAME=debian\$" /sys/class/block/mmcblk0p*/uevent 2>/dev/null | head -1)
+  DDEV=${DP:+/dev/$(basename $(dirname $DP))}
   for b in /dev/mmcblk0p* /dev/mmcblk0boot* /dev/mmcblk0rpmb; do
-    [ -b "$b" ] && [ "$b" != "$LOGDEV" ] && [ "$b" != "$CDEV" ] && blockdev --setro "$b"
+    [ -b "$b" ] && [ "$b" != "$LOGDEV" ] && [ "$b" != "$CDEV" ] && [ "$b" != "$DDEV" ] && blockdev --setro "$b"
   done
   if [ -n "$LOGDEV" ]; then
+    # keep the previous boot's log (a failed boot's evidence) at 4 MiB before overwriting slot 0
+    if dd if=$LOGDEV bs=4096 count=256 2>/dev/null | grep -q P25SV1-STAGE0-LOG; then
+      dd if=$LOGDEV of=$LOGDEV bs=4096 count=256 seek=1024 conv=fsync 2>/dev/null
+    fi
     (
       n=0
       while true; do
@@ -102,10 +109,25 @@ log "stage 0 complete"
 # runs the debootstrap second stage and the board setup; every boot then hands over to systemd.
 # Any failure, or a file /cache/debian.noboot, keeps this stage-0 shell (telnet) instead.
 R=/cache/debian
+# set to 0 by mkimage.sh for fallback images: never use the debian partition
+USE_DEBIAN_PART=1
+# deadline: a stage 0 that has not handed over to systemd after 120 s reboots, so the host
+# catcher (preloader -> fastboot) can restore a known-good image instead of a silent hang
+( sleep 120; log "DEADLINE: no handover after 120 s, rebooting"; sync; sleep 3; reboot -f ) &
+DEADLINE=$!
 boot_debian() {
   [ -n "$CDEV" ] || { log "no cache partition"; return 1; }
   mkdir -p /cache && mount -t ext4 -o noatime "$CDEV" /cache || { log "cannot mount cache ($CDEV)"; return 1; }
   [ -e /cache/debian.noboot ] && { log "/cache/debian.noboot present: staying in stage 0"; return 1; }
+  # root on the debian partition if it holds a system (and /debian.noboot is absent there);
+  # otherwise the tree in cache
+  if [ "$USE_DEBIAN_PART" = 1 ] && [ -n "$DDEV" ] && mkdir -p /droot && mount -t ext4 -o noatime "$DDEV" /droot; then
+    if [ -x /droot/usr/lib/systemd/systemd ] && [ ! -e /droot/debian.noboot ]; then
+      R=/droot; log "root: debian partition $DDEV ($(df -h /droot | tail -1 | awk '{print $3"/"$2}'))"
+    else
+      umount /droot; log "debian partition $DDEV has no system: root from cache"
+    fi
+  fi
   [ -d $R/debootstrap ] || [ -x $R/usr/lib/systemd/systemd ] || { log "no Debian tree in $R"; return 1; }
   # merged /usr: Android's toybox tar has been seen to drop one of these links
   for l in bin sbin lib; do [ -e $R/$l ] || { ln -s usr/$l $R/$l; log "restored /$l -> usr/$l"; }; done
@@ -133,12 +155,13 @@ if boot_debian; then
   log "switching to Debian 13 (systemd); usb0 and ssh come from systemd-networkd and sshd"
   # stage-0 services off; the watchdog feeder is killed hard (no magic close), so the watchdog
   # stays armed until systemd takes it over (RuntimeWatchdogSec), or resets the board if it never does
-  kill $DISKLOG 2>/dev/null; killall udhcpd telnetd 2>/dev/null
+  kill $DEADLINE $DISKLOG 2>/dev/null; killall udhcpd telnetd 2>/dev/null
   ip addr flush dev usb0 2>/dev/null
   kill -9 $WDPID 2>/dev/null
   mkdir -p /newroot && mount -o bind $R /newroot
   for d in dev proc sys; do mount --move /$d /newroot/$d; done
   exec switch_root /newroot /usr/lib/systemd/systemd
 fi
+kill $DEADLINE 2>/dev/null
 log "staying in stage 0; telnet 10.77.0.1"
 while true; do sleep 3600; done

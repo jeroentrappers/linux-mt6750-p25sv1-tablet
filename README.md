@@ -45,8 +45,8 @@ The long-term plan, phase by phase, is in [docs/ROADMAP.md](docs/ROADMAP.md).
 | Hardware identification | Done ([docs/hardware.md](docs/hardware.md)) |
 | Board device tree (stage 0) | Done ([dts/](dts/)) |
 | First mainline boot (Linux 7.3.1, 8 CPUs, 3 GB, eMMC, USB network, framebuffer console) | Done |
-| Debian 13 with systemd, ssh over USB | Done (root in the cache partition) |
-| Unattended test loop (flash, boot, capture logs, back to Android) | Done ([scripts/autotest.sh](scripts/autotest.sh)) |
+| Debian 13 with systemd, ssh over USB | Done (root on a 17 GiB `debian` partition split off userdata; cache as fallback) |
+| Unattended test loop | Done: [scripts/deploy.sh](scripts/deploy.sh) installs from Debian; a failed boot is caught at the preloader and lk fastboot restores the last good image |
 | MT6351 PMIC: RTC, power key, battery voltage/temperature, charger detect | Done (temperature not calibrated yet) |
 | I2C buses, MSA311 accelerometer, backlight (DISP_PWM) | Done |
 | Touchscreen (new Betterlife BLT7xx6 driver) | Probes; touch events not verified yet |

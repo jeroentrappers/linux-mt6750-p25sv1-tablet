@@ -16,6 +16,8 @@ R=work/initramfs-root
 rm -rf $R && mkdir -p $R/{bin,proc,sys,dev,pstore,tmp,etc}
 cp $BUSYBOX $R/bin/busybox
 install -m 755 initramfs/init.sh $R/init
+# NODEBPART=1: fallback image that ignores the debian partition (root from cache)
+[ -n "${NODEBPART:-}" ] && sed -i 's/^USE_DEBIAN_PART=1/USE_DEBIAN_PART=0/' $R/init
 (cd $R && find . | cpio -o -H newc --owner=0:0 --quiet | gzip -9) > work/initramfs.cpio.gz
 
 python3 -I scripts/check-dtb.py $DTB || { echo "DTB REJECTED, not packing"; exit 1; }

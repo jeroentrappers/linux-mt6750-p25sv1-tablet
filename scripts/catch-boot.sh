@@ -45,9 +45,15 @@ if [ "${CATCH_MODE:-fastboot}" = fastboot ]; then
   echo "meta FASTBOOT rc=$? $(date +%T)"; grep -iE "meta mode|error" "$O/$TAG-mtk.log" | tail -2
   for i in $(seq 1 30); do fastboot devices 2>/dev/null | grep -q fastboot && break; sleep 1; done
   if fastboot devices | grep -q fastboot; then
-    echo "lk fastboot up after ${i}s; rebooting to Android"
+    # CATCH_TARGET=recovery (default since Android's userdata was reset: it has no adb any more)
+    # reboots into the Debian kernel in recovery; android = normal boot
+    echo "lk fastboot up after ${i}s; rebooting to ${CATCH_TARGET:-recovery}"
     fastboot getvar all 2>&1 | grep -iE "version-bootloader|unlocked|slot" | head -3
-    fastboot reboot 2>&1 | tail -1
+    if [ "${CATCH_TARGET:-recovery}" = android ]; then fastboot reboot 2>&1 | tail -1
+    else
+      [ -n "${CATCH_FLASH:-}" ] && fastboot flash recovery "$CATCH_FLASH" 2>&1 | tail -1
+      fastboot reboot recovery 2>&1 | tail -1
+    fi
   else
     echo "no fastboot device after 30 s"
   fi
