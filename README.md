@@ -47,7 +47,14 @@ The long-term plan, phase by phase, is in [docs/ROADMAP.md](docs/ROADMAP.md).
 | First mainline boot (Linux 7.3.1, 8 CPUs, 3 GB, eMMC, USB network, framebuffer console) | Done |
 | Debian 13 with systemd, ssh over USB | Done (root in the cache partition) |
 | Unattended test loop (flash, boot, capture logs, back to Android) | Done ([scripts/autotest.sh](scripts/autotest.sh)) |
-| MT6351 PMIC, RTC, power key, battery | Next |
+| MT6351 PMIC: RTC, power key, battery voltage/temperature, charger detect | Done (temperature not calibrated yet) |
+| I2C buses, MSA311 accelerometer, backlight (DISP_PWM) | Done |
+| Touchscreen (new Betterlife BLT7xx6 driver) | Probes; touch events not verified yet |
+| GPU: Mali-T860 MP2 with Panfrost (MFG power domain + clock glue) | Done (fixed 520 MHz, no DVFS yet) |
+| Wi-Fi (CONSYS, MT6351 LDO port): connects at boot, DHCP, internet | Done |
+| Bluetooth (CONSYS, VHCI bridge, BlueZ) | Done (scan works) |
+| GPS, FM radio | Next (same CONSYS stack) |
+| Audio, cameras, charger control (PSC5425E), LTE modem | Planned |
 
 ## How the tablet boots mainline
 

@@ -14,7 +14,7 @@ DBS=$TOP/work/dl/debootstrap/x
 [ -x $DBS/usr/sbin/debootstrap ] || {
   mkdir -p work/dl/debootstrap && (cd work/dl/debootstrap && apt-get download debootstrap && dpkg-deb -x debootstrap_*.deb x); }
 MIRROR=${MIRROR:-http://deb.debian.org/debian}
-PKGS=systemd-sysv,udev,dbus,libpam-systemd,kmod,iproute2,iputils-ping,openssh-server,procps,less,nano,ca-certificates
+PKGS=systemd-sysv,udev,dbus,libpam-systemd,kmod,iproute2,iputils-ping,openssh-server,procps,less,nano,ca-certificates,iw,wpasupplicant,wireless-regdb,bluez
 W=$TOP/work/rootfs; T=$W/tree; OUT=$TOP/work/release/debian-trixie-p25sv1.tar.gz
 KVER=$(ls work/out/modules/lib/modules)
 rm -rf $W; mkdir -p $W work/release
@@ -43,7 +43,7 @@ cp -a /p25sv1-setup/overlay/. /
 install -d -m 0700 /root/.ssh
 install -m 0600 /p25sv1-setup/authorized_keys /root/.ssh/authorized_keys
 echo 'deb http://deb.debian.org/debian trixie main contrib non-free-firmware' > /etc/apt/sources.list
-systemctl enable systemd-networkd.service p25sv1-disklog.service ssh.service
+systemctl enable systemd-networkd.service p25sv1-disklog.service ssh.service p25sv1-connsys.service
 systemctl mask systemd-networkd-wait-online.service
 passwd -l root
 depmod -a $KVER

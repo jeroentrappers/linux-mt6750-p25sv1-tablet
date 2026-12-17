@@ -10,5 +10,9 @@ if [ -d work/connsys-tools ]; then
 	mkdir -p $T/usr/local/sbin $T/usr/local/share/connsys
 	cp work/connsys-tools/* $T/usr/local/sbin/
 fi
-tar -C $T --owner=0 --group=0 -czf - . | adb exec-in "su -c 'tar -xzf - -C $R'"
+# a file, not a stream: toybox tar behind "adb exec-in su -c" dropped files without an error
+tar -C $T --owner=0 --group=0 -czf $T.tgz .
+adb push -q $T.tgz /data/local/tmp/overlay.tgz
+adb shell "su -c 'tar -xzf /data/local/tmp/overlay.tgz -C $R && rm /data/local/tmp/overlay.tgz'"
+rm -f $T.tgz
 adb shell "su -c 'rm -f $R/etc/systemd/system/p25sv1-deadman.service $R/etc/systemd/system/sysinit.target.wants/p25sv1-deadman.service $R/usr/local/sbin/p25sv1-deadman'"

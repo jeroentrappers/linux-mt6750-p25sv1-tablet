@@ -20,10 +20,21 @@ for i in $(seq 1 30); do
 	sleep 1
 done
 log "launcher: $(head -3 /run/stp-launcher.log | tr '\n' ' ')"
+# Bluetooth: STP BT -> VHCI bridge (hci0); the bridge programs BT_Addr and governs PSM
+echo "1 0" > /proc/driver/wmt_dbg
+modprobe hci_vhci && modprobe bluetooth
+if ! pidof stpbt-vhci-bridge >/dev/null; then
+	/usr/local/sbin/stpbt-vhci-bridge > /run/bt-bridge.log 2>&1 &
+fi
 modprobe wlan_gen2 || { log "modprobe wlan_gen2 failed"; exit 1; }
 echo 1 > /dev/wmtWifi || { log "wifi func-on failed"; exit 1; }
 for i in $(seq 1 20); do
-	[ -d /sys/class/net/wlan0 ] && { log "wlan0 up, $(cat /sys/class/net/wlan0/address)"; exit 0; }
+	if [ -d /sys/class/net/wlan0 ]; then
+		log "wlan0 up, $(cat /sys/class/net/wlan0/address)"
+		[ -f /etc/wpa_supplicant/wpa_supplicant-wlan0.conf ] &&
+			systemctl --no-block start wpa_supplicant@wlan0.service
+		exit 0
+	fi
 	sleep 1
 done
 log "wlan0 did not appear"

@@ -16,3 +16,7 @@ sec thermal; for z in /sys/class/thermal/thermal_zone*; do echo "$(cat $z/type) 
 sec "leds/backlight"; ls /sys/class/leds 2>/dev/null; for b in /sys/class/backlight/*; do [ -e "$b" ] && echo "$(basename $b): brightness $(cat $b/brightness)/$(cat $b/max_brightness) actual $(cat $b/actual_brightness)"; done
 sec modules; lsmod | sort
 sec gpio; cat /sys/kernel/debug/gpio 2>/dev/null | head -20
+
+sec gpu; ls /dev/dri 2>&1; dmesg | grep -iE "panfrost|mt6755-mfg" | head -12
+sec wifi; systemctl is-active p25sv1-connsys wpa_supplicant@wlan0; iw dev wlan0 link 2>&1 | grep -E "Connected|SSID|signal|tx bitrate" | sed -E "s/(Connected to )[0-9a-f:]+/\1<bssid>/"; ip -4 -br addr show wlan0; ip route | head -3; ping -c 3 -W 3 -I wlan0 9.9.9.9 2>&1 | tail -2
+sec bluetooth; ls /sys/class/bluetooth 2>&1; bluetoothctl show 2>/dev/null | grep -E "Powered|Name"
