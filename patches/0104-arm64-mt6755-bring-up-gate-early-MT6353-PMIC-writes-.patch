@@ -1,7 +1,7 @@
 From cae81e1f6f4b789d14d2f16e3aafabb5e41ee934 Mon Sep 17 00:00:00 2001
 From: Jeroen Trappers <jeroen.trappers@gmail.com>
 Date: Wed, 16 Dec 2026 19:24:31 +0100
-Subject: [PATCH 104/113] arm64: mt6755 bring-up: gate early MT6353 PMIC
+Subject: [PATCH 104/116] arm64: mt6755 bring-up: gate early MT6353 PMIC
  writes, share SoC bring-up with P25sv1
 
 The kernel-entry bring-up code in head.S writes MT6353 PMIC registers (VEMC33 power cycle at 0x0a8a, WDTRSTB mode at 0x02aa). On boards with an MT6351 PMIC these addresses control other functions: on the P25sv1 tablet the screen went dark and the tablet powered off. Put them behind SERIAL_EARLYCON_RAM_MT6353_PMIC (default y, so k50v1 is unchanged).

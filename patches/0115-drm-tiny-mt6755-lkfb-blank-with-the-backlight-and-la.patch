@@ -1,0 +1,67 @@
+From 13c2800a38980023200fd13002e18b96cfb03a57 Mon Sep 17 00:00:00 2001
+From: Jeroen Trappers <jeroen.trappers@gmail.com>
+Date: Thu, 17 Dec 2026 09:46:11 +0100
+Subject: [PATCH 115/116] drm/tiny: mt6755-lkfb: blank with the backlight and
+ layer 0
+
+---
+ drivers/gpu/drm/tiny/mt6755-lkfb.c | 18 +++++++++++++++++-
+ 1 file changed, 17 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/gpu/drm/tiny/mt6755-lkfb.c b/drivers/gpu/drm/tiny/mt6755-lkfb.c
+index d66e8a900..9ed3522b9 100644
+--- a/drivers/gpu/drm/tiny/mt6755-lkfb.c
++++ b/drivers/gpu/drm/tiny/mt6755-lkfb.c
+@@ -12,6 +12,7 @@
+  */
+ 
+ #include <linux/aperture.h>
++#include <linux/backlight.h>
+ #include <linux/dma-mapping.h>
+ #include <linux/interrupt.h>
+ #include <linux/io.h>
+@@ -53,6 +54,7 @@ struct lkfb {
+ 	void __iomem *ovl;
+ 	u32 boot_addr;
+ 	bool vblank_on;
++	struct backlight_device *bl;
+ };
+ 
+ static struct lkfb *to_lkfb(struct drm_device *drm)
+@@ -116,11 +118,21 @@ static void lkfb_enable(struct drm_simple_display_pipe *pipe, struct drm_crtc_st
+ 	if (ps->fb)
+ 		lkfb_set_layer(l, ps->fb, ps);
+ 	drm_crtc_vblank_on(&pipe->crtc);
++	if (l->bl)
++		backlight_enable(l->bl);
+ }
+ 
+ static void lkfb_disable(struct drm_simple_display_pipe *pipe)
+ {
+-	/* no panel power control here: the pipeline keeps running, the layer stays as it is */
++	struct lkfb *l = to_lkfb(pipe->crtc.dev);
++
++	/*
++	 * No panel power control yet (that needs DSI commands): blank with the backlight off and
++	 * layer 0 disabled (OVL outputs its background colour). The pipeline keeps running.
++	 */
++	if (l->bl)
++		backlight_disable(l->bl);
++	writel(readl(l->ovl + OVL_SRC_CON) & ~OVL_L0_EN, l->ovl + OVL_SRC_CON);
+ 	drm_crtc_vblank_off(&pipe->crtc);
+ }
+ 
+@@ -232,6 +244,10 @@ static int lkfb_probe(struct platform_device *pdev)
+ 	if (!of_property_read_u32(np, "height-mm", &roi))
+ 		l->mode.height_mm = roi;
+ 
++	l->bl = devm_of_find_backlight(dev);
++	if (IS_ERR(l->bl))
++		return dev_err_probe(dev, PTR_ERR(l->bl), "backlight\n");
++
+ 	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(32));
+ 	if (ret)
+ 		return ret;
+-- 
+2.47.3
+

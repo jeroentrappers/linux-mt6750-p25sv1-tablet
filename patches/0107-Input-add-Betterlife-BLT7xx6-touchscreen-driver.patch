@@ -1,7 +1,7 @@
 From 388d83f15d09aa6b32f8b336af219acd1d4479c8 Mon Sep 17 00:00:00 2001
 From: Jeroen Trappers <jeroen.trappers@gmail.com>
 Date: Wed, 16 Dec 2026 22:48:13 +0100
-Subject: [PATCH 107/113] Input: add Betterlife BLT7xx6 touchscreen driver
+Subject: [PATCH 107/116] Input: add Betterlife BLT7xx6 touchscreen driver
 
 Chip type 0x43 (BLT7406A / BLT1680), firmware in the controller's flash. Reads the 62-byte report at register 0x01 on each falling edge: finger count, then ten 6-byte points (event, 12-bit X/Y, touch id). The controller sends no per-finger release, so every frame is the full set of contacts (INPUT_MT_DROP_UNUSED). Sleep command a5 03; only a reset wakes it.
 ---

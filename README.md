@@ -52,7 +52,9 @@ The long-term plan, phase by phase, is in [docs/ROADMAP.md](docs/ROADMAP.md).
 | Touchscreen (new Betterlife BLT7xx6 driver) | Done: multi-touch events over the full 800×1280 panel |
 | GPU: Mali-T860 MP2 with Panfrost (MFG power domain + clock glue) | Done: Mesa OpenGL ES 3.1 / OpenGL 3.1 (fixed 520 MHz, no DVFS yet) |
 | Desktop: Phosh (Debian `phosh-tablet`), phoc rendering on Panfrost | Done (user `tablet`) |
-| Display: KMS with page flips and vblank on lk's running pipeline (new `mt6755-lkfb`, OVL0 layer 0; ~57.5 Hz) | Done (phase A); panel power and full mediatek-drm next |
+| Display: KMS with page flips and vblank on lk's running pipeline (new `mt6755-lkfb`, OVL0 layer 0; ~57.5 Hz); blanking turns off backlight and layer | Done (phase A); panel sleep over DSI and full mediatek-drm next |
+| Auto-rotation: MSA311 mount matrix (from stock direction 5), iio-sensor-proxy | Done |
+| Wi-Fi under NetworkManager (Phosh's Wi-Fi menu); saved network imported on the device | Done |
 | Wi-Fi (CONSYS, MT6351 LDO port): connects at boot, DHCP, internet | Done |
 | Bluetooth (CONSYS, VHCI bridge, BlueZ) | Done (scan works) |
 | GPS, FM radio | Next (same CONSYS stack) |

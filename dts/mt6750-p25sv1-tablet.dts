@@ -348,6 +348,10 @@
 		accelerometer@62 {
 			compatible = "memsensing,msa311";
 			reg = <0x62>;
+			/* stock cust_accel_mir3da direction 5: screen x = chip y, y = x, z = -z */
+			mount-matrix = "0", "1", "0",
+				       "1", "0", "0",
+				       "0", "0", "-1";
 		};
 
 		/* 0x63: RT4505 flash LED (stock leds-RT4505); left alone until the camera work */
@@ -513,6 +517,7 @@
 		width = <800>;
 		height = <1280>;
 		clock-frequency-khz = <70000>;
+		backlight = <&backlight>;
 		width-mm = <135>;
 		height-mm = <216>;
 	};

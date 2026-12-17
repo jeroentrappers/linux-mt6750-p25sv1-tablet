@@ -1,7 +1,7 @@
 From 677453867767d7f58f55ada9d7d2bf689c8b4f7f Mon Sep 17 00:00:00 2001
 From: Jeroen Trappers <jeroen.trappers@gmail.com>
 Date: Wed, 16 Dec 2026 23:23:41 +0100
-Subject: [PATCH 110/113] soc: mediatek: mt6755-mfg: GPU power domain and BG3D
+Subject: [PATCH 110/116] soc: mediatek: mt6755-mfg: GPU power domain and BG3D
  clock
 
 One generic power domain for the SPM MFG_ASYNC + MFG MTCMOS (vendor order, MFG SRAM ack bit 16, bus protect bit 21) and the MFGCFG BG3D gate as a clock, with the vendor MFGCFG+0x1c write after ungating. Enough for Panfrost on the Mali-T860 at the boot OPP; no DVFS.

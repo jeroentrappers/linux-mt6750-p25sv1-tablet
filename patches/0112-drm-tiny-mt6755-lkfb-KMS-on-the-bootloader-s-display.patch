@@ -1,7 +1,7 @@
 From 818794568e2053b37851450340882ba99eb1f6db Mon Sep 17 00:00:00 2001
 From: Jeroen Trappers <jeroen.trappers@gmail.com>
 Date: Thu, 17 Dec 2026 09:34:13 +0100
-Subject: [PATCH 112/113] drm/tiny: mt6755-lkfb: KMS on the bootloader's
+Subject: [PATCH 112/116] drm/tiny: mt6755-lkfb: KMS on the bootloader's
  display pipeline
 
 lk leaves OVL0 -> PQ -> RDMA0 -> DSI0 and the panel running in video mode. This driver programs only OVL0 layer 0 (address, pitch, enable), with the OVL0 frame-done interrupt as vblank, so page flips and vblank events work without DSI, PHY, clock or panel code. One fixed mode; replaces simpledrm on lk's buffer.

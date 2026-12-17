@@ -1,0 +1,65 @@
+From da49f39b72af763322356c7bb38d26f23ddf5819 Mon Sep 17 00:00:00 2001
+From: Jeroen Trappers <jeroen.trappers@gmail.com>
+Date: Thu, 17 Dec 2026 09:46:11 +0100
+Subject: [PATCH 114/116] iio: accel: msa311: add mount-matrix support
+
+Read the optional mount-matrix property and expose it as in_mount_matrix, so userspace (iio-sensor-proxy) can map the chip axes to the device frame.
+---
+ drivers/iio/accel/msa311.c | 20 ++++++++++++++++++++
+ 1 file changed, 20 insertions(+)
+
+diff --git a/drivers/iio/accel/msa311.c b/drivers/iio/accel/msa311.c
+index caf9b1b63..ac955f8cf 100644
+--- a/drivers/iio/accel/msa311.c
++++ b/drivers/iio/accel/msa311.c
+@@ -361,6 +361,7 @@ struct msa311_priv {
+ 	char *chip_name;
+ 
+ 	struct iio_trigger *new_data_trig;
++	struct iio_mount_matrix orientation;
+ };
+ 
+ enum msa311_si {
+@@ -370,6 +371,20 @@ enum msa311_si {
+ 	MSA311_SI_TIMESTAMP,
+ };
+ 
++static const struct iio_mount_matrix *
++msa311_get_mount_matrix(const struct iio_dev *indio_dev,
++			const struct iio_chan_spec *chan)
++{
++	struct msa311_priv *msa311 = iio_priv(indio_dev);
++
++	return &msa311->orientation;
++}
++
++static const struct iio_chan_spec_ext_info msa311_ext_info[] = {
++	IIO_MOUNT_MATRIX(IIO_SHARED_BY_DIR, msa311_get_mount_matrix),
++	{ }
++};
++
+ #define MSA311_ACCEL_CHANNEL(axis) {                                        \
+ 	.type = IIO_ACCEL,                                                  \
+ 	.modified = 1,                                                      \
+@@ -388,6 +403,7 @@ enum msa311_si {
+ 		.endianness = IIO_LE,                                       \
+ 	},                                                                  \
+ 	.datasheet_name = "ACC_"#axis,                                      \
++	.ext_info = msa311_ext_info,                                        \
+ }
+ 
+ static const struct iio_chan_spec msa311_channels[] = {
+@@ -1152,6 +1168,10 @@ static int msa311_probe(struct i2c_client *i2c)
+ 	msa311->dev = dev;
+ 	i2c_set_clientdata(i2c, indio_dev);
+ 
++	err = iio_read_mount_matrix(dev, &msa311->orientation);
++	if (err)
++		return err;
++
+ 	err = msa311_regmap_init(msa311);
+ 	if (err)
+ 		return err;
+-- 
+2.47.3
+
